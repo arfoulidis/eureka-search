@@ -1,0 +1,49 @@
+# Eureka managed search stack: nginx -> gateway -> typesense.
+# Same file runs on the shared EU dedicated server or on a single client's server.
+#   cp .env.example .env && cp gateway/tenants.example.json gateway/tenants.json
+#   docker compose up -d --build
+services:
+  typesense:
+    image: typesense/typesense:29.0
+    restart: unless-stopped
+    command: >
+      --data-dir /data
+      --api-key=${TYPESENSE_API_KEY:?set TYPESENSE_API_KEY in .env}
+      --api-port 8108
+      --enable-cors=false
+    volumes:
+      - typesense-data:/data
+      - ./backups:/snapshots
+    healthcheck:
+      # image has no curl/wget; bash /dev/tcp probe
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8108 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"ok\":true' <&3"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    # not published: only the gateway talks to Typesense
+
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    depends_on:
+      typesense:
+        condition: service_healthy
+    environment:
+      TYPESENSE_URL: http://typesense:8108
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      TENANTS_FILE: /config/tenants.json
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - ./gateway/tenants.json:/config/tenants.json:ro
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on: [gateway]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+
+volumes:
+  typesense-data:

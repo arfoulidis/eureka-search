@@ -1,0 +1,22 @@
+[
+  {
+    "id": "northpharmacy",
+    "publicToken": "pub_change_me",
+    "ingestKey": "ing_change_me_long_random",
+    "origins": ["https://www.northpharmacy.example"],
+    "active": true,
+    "synonyms": [
+      { "type": "two_way", "terms": ["κολάν", "leggings"] },
+      { "type": "two_way", "terms": ["σαμπουάν", "shampoo"] },
+      { "type": "two_way", "terms": ["ωμέγα 3", "omega 3", "ω3"] },
+      { "type": "one_way", "from": "λα ρος ποζε", "to": ["la roche posay"] }
+    ],
+    "redirects": [
+      {
+        "match": ["έξοδα αποστολής", "μεταφορικά", "shipping"],
+        "url": "/shipping-info",
+        "label": "Έξοδα Αποστολής"
+      }
+    ]
+  }
+]
