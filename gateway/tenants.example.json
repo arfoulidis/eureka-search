@@ -17,6 +17,9 @@
         "url": "/shipping-info",
         "label": "Έξοδα Αποστολής"
       }
-    ]
+    ],
+    "pins": [],
+    "popularQueries": ["αντηλιακό", "κρέμα προσώπου", "κολάν", "βιταμίνη d"],
+    "sensitivePatterns": ["hiv", "αφροδισια"]
   }
 ]

@@ -88,6 +88,27 @@ export class Typesense {
       if (!(e instanceof TypesenseError && e.status === 404)) throw e;
     }
   }
+  /** Batch delete by id (one request). Missing ids are ignored by Typesense. Returns deleted count. */
+  async deleteDocs(collection: string, ids: string[]): Promise<number> {
+    if (!ids.length) return 0;
+    const filter = `id:[${ids.map((i) => '`' + i.replace(/`/g, '') + '`').join(',')}]`;
+    const r = (await this.json(
+      'DELETE',
+      `/collections/${encodeURIComponent(collection)}/documents?filter_by=${encodeURIComponent(filter)}&batch_size=500`,
+    )) as { num_deleted: number };
+    return r.num_deleted;
+  }
+  /** All document ids in a collection (JSONL export, id field only). */
+  async exportIds(collection: string): Promise<string[]> {
+    const res = await this.raw('GET', `/collections/${encodeURIComponent(collection)}/documents/export?include_fields=id`);
+    if (res === null) return [];
+    // a single-line export parses as JSON object; multi-line stays a string
+    if (typeof res === 'object') return [String((res as { id: string }).id)];
+    return String(res)
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => String((JSON.parse(l) as { id: string }).id));
+  }
   multiSearch(searches: object[]): Promise<{ results: SearchResult[] }> {
     return this.json('POST', '/multi_search', { searches }) as Promise<{ results: SearchResult[] }>;
   }
@@ -106,6 +127,11 @@ export interface SearchResult {
   found: number;
   hits: SearchHit[];
   search_time_ms?: number;
+  facet_counts?: Array<{
+    field_name: string;
+    counts: Array<{ value: string; count: number }>;
+    stats?: Record<string, number>;
+  }>;
   error?: string;
   code?: number;
 }

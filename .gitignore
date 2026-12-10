@@ -1,3 +1,6 @@
 .env
 gateway/tenants.json
 backups/
+.dev/
+gateway/node_modules/
+eureka-search-wp/node_modules/

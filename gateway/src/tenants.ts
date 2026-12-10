@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
-import type { RedirectRule, SynonymRule } from './rules.js';
+import type { PinRule, RedirectRule, SynonymRule } from './rules.js';
 
 export interface Tenant {
   id: string; // [a-z0-9_]+
@@ -10,6 +10,9 @@ export interface Tenant {
   active: boolean;
   synonyms?: SynonymRule[];
   redirects?: RedirectRule[];
+  pins?: PinRule[];
+  popularQueries?: string[];
+  sensitivePatterns?: string[];
 }
 
 const ID = /^[a-z0-9_]{1,40}$/;

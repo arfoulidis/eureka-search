@@ -3,7 +3,7 @@ import { buildApp } from '../src/app.js';
 import { buildProductDoc } from '../src/document.js';
 import { SearchError, Searcher, buildChannels, buildIdentifierSearch, guardQuery, mergeChannels, validateFilter } from '../src/search.js';
 import { TenantRegistry } from '../src/tenants.js';
-import type { SearchHit, SearchResult, Typesense } from '../src/typesense/client.js';
+import { type SearchHit, type SearchResult, type Typesense, TypesenseError } from '../src/typesense/client.js';
 import { productSchema } from '../src/typesense/schema.js';
 import { analyze } from '../src/text/pipeline.js';
 
@@ -245,6 +245,43 @@ describe('app', () => {
   it('healthz', async () => {
     expect((await mk().app.inject('/healthz')).statusCode).toBe(200);
   });
+  it('PATCH on missing doc -> 404 (plugin falls back to upsert)', async () => {
+    const tenantsX = tenants;
+    const f = fake(() => res());
+    const ts = { ...f.ts, patchDoc: async () => { throw new TypesenseError(404, { message: 'Could not find a document' }, '/x'); } } as unknown as Typesense & typeof f.ts;
+    const app = buildApp({ ts, tenants: tenantsX });
+    const r = await app.inject({ method: 'PATCH', url: '/v1/products/9', headers: { authorization: 'Bearer ing-a' }, payload: { in_stock: false, price: 1 } });
+    expect(r.statusCode).toBe(404);
+  });
+  it('ids export + batch delete + taxonomy replace', async () => {
+    const calls: string[] = [];
+    const f = fake(() => res());
+    const ts = {
+      ...f.ts,
+      exportIds: async (c: string) => (calls.push(`export:${c}`), ['1', '2']),
+      deleteDocs: async (c: string, ids: string[]) => (calls.push(`del:${c}:${ids.join(',')}`), ids.length),
+      createCollection: async (s: { name: string }) => calls.push(`create:${s.name.replace(/_\d+$/, '_T')}`),
+      importDocs: async (c: string, d: object[]) => (calls.push(`import:${c.replace(/_\d+$/, '_T')}`), d.length),
+      aliasTarget: async () => 'store_a_taxonomies_1',
+      setAlias: async (a: string) => calls.push(`alias:${a}`),
+      dropCollection: async (c: string) => calls.push(`drop:${c}`),
+    } as unknown as Typesense & typeof f.ts;
+    const app = buildApp({ ts, tenants });
+    const h = { authorization: 'Bearer ing-a' };
+    expect((await app.inject({ url: '/v1/products/ids', headers: h })).json()).toEqual({ ids: ['1', '2'] });
+    expect((await app.inject({ method: 'POST', url: '/v1/products/delete', headers: h, payload: { ids: [3, 4] } })).json()).toEqual({ deleted: 2 });
+    expect((await app.inject({ method: 'POST', url: '/v1/products/delete', headers: h, payload: {} })).statusCode).toBe(400);
+    const tx = await app.inject({ method: 'POST', url: '/v1/taxonomies', headers: h, payload: { replace: true, items: [{ id: '5', type: 'category', name: 'Αντηλιακά', url: '/c/5', product_count: 3 }] } });
+    expect(tx.json()).toEqual({ imported: 1, replaced: true });
+    expect(calls).toEqual([
+      'export:store_a_products',
+      'del:store_a_products:3,4',
+      'create:store_a_taxonomies_T',
+      'import:store_a_taxonomies_T',
+      'alias:store_a_taxonomies',
+      'drop:store_a_taxonomies_1',
+    ]);
+  });
 });
 
 describe('explicit sort', () => {
@@ -260,5 +297,89 @@ describe('explicit sort', () => {
     const f = fake(() => res('a', 'b', 'c'));
     await new Searcher(f.ts).search('t', { q: 'κρεμα', sort: 'price_asc' });
     expect(String(f.calls[0]![0]!.sort_by)).toMatch(/^price:asc/);
+  });
+});
+
+describe('facets & browse empty-focus', () => {
+  it('facets=1 formats facet_counts including price stats and picks highest-found channel', async () => {
+    const f = fake((s) => {
+      if (String(s.query_by).startsWith('title_folded')) {
+        return {
+          found: 5,
+          hits: [hit('p1'), hit('p2'), hit('p3')],
+          facet_counts: [
+            { field_name: 'facet_brand', counts: [{ value: 'Frezyderm', count: 3 }] },
+            { field_name: 'price', counts: [], stats: { min: 10, max: 35, total_values: 5 } },
+            { field_name: 'empty_attr', counts: [] },
+          ],
+        };
+      }
+      return res('p1');
+    });
+    const out = await new Searcher(f.ts).search('t', { q: 'κρεμα', facets: true });
+    expect(f.calls[0]![0]!.facet_by).toContain('facet_categories');
+    expect(out.response.facets).toEqual([
+      { field: 'facet_brand', counts: [{ value: 'Frezyderm', count: 3 }] },
+      { field: 'price', counts: [], stats: { min: 10, max: 35, total_values: 5 } },
+    ]);
+  });
+
+  it('browse with taxonomies=1, perPage=0, popularQueries returns empty hits + taxonomies', async () => {
+    const f = fake((s) => {
+      if (String(s.collection) === 'store_t_taxonomies') {
+        const isCat = s.filter_by === 'type:=category';
+        return {
+          found: 1,
+          hits: [{ document: { type: isCat ? 'category' : 'brand', display_name: isCat ? 'Αντηλιακά' : 'Caudalie', url: isCat ? '/c/1' : '/b/1', product_count: 10 } }],
+        };
+      }
+      return { found: 42, hits: [hit('p1')], facet_counts: [{ field_name: 'in_stock', counts: [{ value: 'true', count: 40 }] }] };
+    });
+    const out = await new Searcher(f.ts).search('t', { q: '', perPage: 0, taxonomies: true, facets: true, popularQueries: ['αντηλιακό', 'κολάν'] });
+    expect(out.response.hits).toEqual([]);
+    expect(out.response.found).toBe(42);
+    expect(out.response.categories?.[0]?.display_name).toBe('Αντηλιακά');
+    expect(out.response.brands?.[0]?.display_name).toBe('Caudalie');
+    expect(out.response.popular_queries).toEqual(['αντηλιακό', 'κολάν']);
+    expect(out.response.facets).toEqual([{ field: 'in_stock', counts: [{ value: 'true', count: 40 }] }]);
+  });
+
+  it('identifier search forwards filter_by and facets', async () => {
+    const f = fake(() => ({
+      found: 1,
+      hits: [hit('p9')],
+      facet_counts: [{ field_name: 'in_stock', counts: [{ value: 'true', count: 1 }] }],
+    }));
+    const out = await new Searcher(f.ts).search('t', { q: '5202888200106', filterBy: 'in_stock:=true', facets: true });
+    expect(f.calls[0]![0]!.filter_by).toBe('in_stock:=true');
+    expect(f.calls[0]![0]!.facet_by).toContain('facet_categories');
+    expect(out.response.facets).toEqual([{ field: 'in_stock', counts: [{ value: 'true', count: 1 }] }]);
+  });
+
+  it('raises per_page depth when paginating past 60', async () => {
+    const f = fake(() => res('p1', 'p2', 'p3'));
+    await new Searcher(f.ts).search('t', { q: 'κρεμα', page: 4, perPage: 20 });
+    expect(f.calls[0]![0]!.per_page).toBe(80);
+  });
+
+  it('allows facet_attributes.<name> (including Greek) in filter_by and rejects unknown fields', () => {
+    expect(validateFilter('facet_attributes.spf:[`50+`] && facet_attributes.χρώμα:[`Μαύρο`]')).toContain('facet_attributes.spf');
+    expect(() => validateFilter('secret_field:=1')).toThrow(/not allowed/);
+  });
+
+  it('promotes pinned products in exact order and exposes matched_pins in explain', async () => {
+    const f = fake((s) => {
+      if (String(s.filter_by ?? '').includes('id:[')) {
+        return { found: 2, hits: [hit('p5'), hit('p9')] };
+      }
+      return res('p1', 'p9', 'p2');
+    });
+    const out = await new Searcher(f.ts).search(
+      't',
+      { q: 'αντηλιακο', rules: { pins: [{ query: 'αντηλιακο', productIds: ['p9', 'p5'] }] } },
+      true,
+    );
+    expect(out.explain?.matched_pins).toEqual(['p9', 'p5']);
+    expect(out.response.hits.map((h) => h.id)).toEqual(['p9', 'p5', 'p1', 'p2']);
   });
 });

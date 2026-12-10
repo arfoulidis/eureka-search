@@ -10,9 +10,15 @@ export interface RedirectRule {
   label?: string;
 }
 
+export interface PinRule {
+  query: string;
+  productIds: string[];
+}
+
 export interface TenantRules {
   synonyms?: SynonymRule[];
   redirects?: RedirectRule[];
+  pins?: PinRule[];
 }
 
 const norm = (s: string) => fold(s).trim().replace(/\s+/g, ' ');
@@ -37,6 +43,30 @@ export function matchRedirect(q: string, rules?: RedirectRule[]): { url: string;
     }
   }
   return undefined;
+}
+
+export function matchPin(q: string, rules?: PinRule[]): string[] {
+  if (!rules?.length) return [];
+  const target = norm(q);
+  if (!target) return [];
+  const out = new Set<string>();
+  for (const r of rules) {
+    if (norm(r.query) === target) {
+      for (const id of r.productIds) {
+        const s = String(id).trim();
+        if (s) out.add(s);
+      }
+    }
+  }
+  return [...out];
+}
+
+export function mergeRules(base?: TenantRules, extra?: TenantRules): TenantRules {
+  return {
+    synonyms: [...(extra?.synonyms ?? []), ...(base?.synonyms ?? [])],
+    redirects: [...(extra?.redirects ?? []), ...(base?.redirects ?? [])],
+    pins: [...(extra?.pins ?? []), ...(base?.pins ?? [])],
+  };
 }
 
 export function expandSynonyms(

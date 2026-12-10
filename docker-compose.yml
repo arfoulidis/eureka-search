@@ -32,9 +32,13 @@ services:
       TYPESENSE_URL: http://typesense:8108
       TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
       TENANTS_FILE: /config/tenants.json
+      DB_PATH: /data/eureka.db
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      SENSITIVE_QUERY_DENYLIST: ${SENSITIVE_QUERY_DENYLIST:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - ./gateway/tenants.json:/config/tenants.json:ro
+      - gateway-data:/data
 
   nginx:
     image: nginx:1.27-alpine
@@ -47,3 +51,4 @@ services:
 
 volumes:
   typesense-data:
+  gateway-data:

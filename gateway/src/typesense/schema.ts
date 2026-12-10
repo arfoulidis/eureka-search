@@ -28,7 +28,7 @@ export function productSchema(name: string) {
 
       { name: 'facet_categories', type: 'string[]', facet: true },
       { name: 'facet_brand', type: 'string', facet: true, optional: true },
-      { name: 'facet_attributes', type: 'object', optional: true },
+      { name: 'facet_attributes', type: 'object', facet: true, optional: true },
       // `.*` auto fields: attribute names are per-store, and filter_by `variants.{color:=X && size:=M}`
       // needs the sub-fields indexed (verified on Typesense 29.0; 27.1 has no brace syntax)
       { name: 'facet_attributes.*', type: 'auto', facet: true, optional: true },

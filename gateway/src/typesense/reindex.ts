@@ -21,6 +21,26 @@ export async function startReindex(ts: Typesense, tenant: string): Promise<strin
   return name;
 }
 
+/**
+ * Replace the whole taxonomy collection (small: categories + brands), so renamed/deleted terms vanish.
+ * Build new collection, import, swap alias, drop old. On failure the new one is dropped, alias untouched.
+ */
+export async function replaceTaxonomies(ts: Typesense, tenant: string, docs: object[]) {
+  const alias = taxonomiesAlias(tenant);
+  const name = versionedName(alias);
+  await ts.createCollection(taxonomySchema(name));
+  try {
+    const n = docs.length ? await ts.importDocs(name, docs) : 0;
+    const old = await ts.aliasTarget(alias);
+    await ts.setAlias(alias, name);
+    if (old && old !== name) await ts.dropCollection(old);
+    return n;
+  } catch (e) {
+    await ts.dropCollection(name).catch(() => undefined);
+    throw e;
+  }
+}
+
 /** Abort: drop the half-built collection, alias untouched. */
 export const abortReindex = (ts: Typesense, collection: string) => ts.dropCollection(collection);
 
