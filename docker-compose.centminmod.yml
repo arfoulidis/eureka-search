@@ -1,0 +1,11 @@
+# Override for Centmin Mod (or any host-Nginx server):
+# exposes gateway only on loopback and disables the bundled nginx container.
+# Enabled automatically when .env sets:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.centminmod.yml
+services:
+  gateway:
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-3000}:3000"
+  nginx:
+    profiles:
+      - disabled
