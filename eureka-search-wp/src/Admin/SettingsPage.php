@@ -66,7 +66,14 @@ final class SettingsPage
             $msg = GatewayClient::fromConfig()->health() ? 'Gateway reachable and healthy.' : 'Gateway NOT reachable.';
         } elseif ($do === 'reconcile' && function_exists('as_enqueue_async_action')) {
             as_enqueue_async_action(Plugin::RECONCILE, [], Plugin::GROUP, true);
-            $msg = 'Reconcile scheduled. Run `wp eureka-search reindex` for a full rebuild.';
+            $msg = 'Reconcile scheduled.';
+        } elseif ($do === 'reindex' && function_exists('as_enqueue_async_action')) {
+            if (State::reindexing()) {
+                $msg = 'A full reindex is already running.';
+            } else {
+                as_enqueue_async_action(Plugin::REINDEX, [], Plugin::GROUP, true);
+                $msg = 'Full reindex scheduled in background (Action Scheduler). Refresh in a minute to check Last reindex status.';
+            }
         } elseif ($do === 'drain') {
             Plugin::scheduleDrainSoon();
             $msg = 'Queue drain scheduled.';
@@ -144,6 +151,7 @@ final class SettingsPage
                 <button class="button" name="do" value="test">Test connection</button>
                 <button class="button" name="do" value="drain">Drain queue now</button>
                 <button class="button" name="do" value="reconcile">Reconcile now</button>
+                <button class="button button-primary" name="do" value="reindex">Full reindex now</button>
             </form>
         </div>
         <?php

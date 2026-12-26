@@ -16,6 +16,7 @@ final class Plugin
     public const DRAIN = 'eureka_search_drain';
     public const DRAIN_NOW = 'eureka_search_drain_now'; // own hook: AS `unique` matches on hook+group
     public const RECONCILE = 'eureka_search_reconcile';
+    public const REINDEX = 'eureka_search_reindex';
     public const DRAIN_INTERVAL = 60; // safety net; saves also enqueue an async drain
 
     private static ?Hooks $hooks = null;
@@ -38,6 +39,16 @@ final class Plugin
                 Indexer::make()->reconcile();
             } catch (\Throwable $e) {
                 State::error('reconcile: ' . $e->getMessage());
+            }
+        });
+        add_action(self::REINDEX, static function (): void {
+            try {
+                if (function_exists('set_time_limit')) {
+                    @set_time_limit(0);
+                }
+                Indexer::make()->reindex();
+            } catch (\Throwable $e) {
+                State::error('reindex: ' . $e->getMessage());
             }
         });
         add_action('action_scheduler_init', [self::class, 'ensureSchedules']);
@@ -71,6 +82,7 @@ final class Plugin
             as_unschedule_all_actions(self::DRAIN, [], self::GROUP);
             as_unschedule_all_actions(self::DRAIN_NOW, [], self::GROUP);
             as_unschedule_all_actions(self::RECONCILE, [], self::GROUP);
+            as_unschedule_all_actions(self::REINDEX, [], self::GROUP);
         }
         delete_transient('eureka_search_schedules_ok');
     }

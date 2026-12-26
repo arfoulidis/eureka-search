@@ -129,6 +129,7 @@ function product(tenant: string, extra: Record<string, unknown>): Record<string,
 }
 
 const FACET_BY = 'facet_categories,facet_brand,in_stock,on_sale,price,facet_attributes.*';
+const FACET_BY_BASE = 'facet_categories,facet_brand,in_stock,on_sale,price';
 
 function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
   if (!raw?.length) return [];
@@ -384,7 +385,7 @@ export class Searcher {
     if (isBarcode(q) || looksLikeIdentifier(q)) {
       const t = performance.now();
       const req = buildIdentifierSearch(tenant, q, { filterBy, facets: p.facets });
-      const { results } = await this.ts.multiSearch([req]);
+      const { results } = await this.execMultiSearch([req]);
       const r = results[0]!;
       this.record(ex, 'identifier', 1, req, r);
       stage('identifier', t, { found: r.found });
@@ -461,8 +462,9 @@ export class Searcher {
     });
     const taxo = o.taxonomies ? taxonomyBrowseSearches(tenant) : [];
     const t = performance.now();
-    const { results } = await this.ts.multiSearch([req, ...taxo.map(strip)]);
+    const { results } = await this.execMultiSearch([req, ...taxo.map(strip)]);
     const r = results[0]!;
+    if (r?.error) throw new SearchError(502, `Typesense browse: ${r.error}`);
     if (r.error) throw new SearchError(502, `Typesense browse: ${r.error}`);
     o.stage('browse', t, { found: r.found });
     this.record(o.ex, 'browse', 1, req, r);
@@ -476,6 +478,14 @@ export class Searcher {
       ...(facets && { facets }),
       ...(o.popularQueries?.length && { popular_queries: o.popularQueries }),
     });
+  }
+
+  private async execMultiSearch(searches: Array<Record<string, unknown>>): Promise<{ results: SearchResult[] }> {
+    const out = await this.ts.multiSearch(searches);
+    const missingAttrFacet = out.results.some((r) => typeof r?.error === 'string' && r.error.includes('facet_attributes.*'));
+    if (!missingAttrFacet) return out;
+    const stripped = searches.map((s) => (s.facet_by === FACET_BY ? { ...s, facet_by: FACET_BY_BASE } : s));
+    return this.ts.multiSearch(stripped);
   }
 
   private record(ex: Explain, name: string, weight: number, req: unknown, r: SearchResult) {
@@ -509,7 +519,7 @@ export class Searcher {
         }
       : null;
     const t = performance.now();
-    const { results } = await this.ts.multiSearch([...channels.map((c) => c.search), ...taxo.map(strip), ...(pinSearch ? [pinSearch] : [])]);
+    const { results } = await this.execMultiSearch([...channels.map((c) => c.search), ...taxo.map(strip), ...(pinSearch ? [pinSearch] : [])]);
     stage(`search:${label}`, t, { channels: channels.map((c) => c.name) });
 
     let bestFacetResult: SearchResult | undefined;
