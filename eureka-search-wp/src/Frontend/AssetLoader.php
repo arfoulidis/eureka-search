@@ -9,7 +9,7 @@ final class AssetLoader
 {
     public function register(): void
     {
-        add_action('wp_enqueue_scripts', [$this, 'enqueue'], 20);
+        add_action('wp_enqueue_scripts', [$this, 'enqueue'], 999);
     }
 
     public function enqueue(): void

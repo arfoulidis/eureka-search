@@ -41,12 +41,39 @@ final class ProductExtractor
     public function extract(\WC_Product $p): array
     {
         $id = $p->get_id();
-        $variations = $p->is_type('variable') ? $this->variations($p) : [];
+        $isGrouped = $p->is_type('grouped');
+        $variations = $p->is_type('variable')
+            ? $this->variations($p)
+            : ($isGrouped ? $this->groupedChildren($p) : []);
         [$price, $regular] = $this->prices($p, $variations);
 
         $gtin = $this->gtins($p);
+        $groupedParts = [];
         foreach ($variations as $v) {
             array_push($gtin, ...$v['_gtin']);
+            if ($isGrouped) {
+                if (!empty($v['_title'])) {
+                    $groupedParts[] = $v['_title'];
+                }
+                if (!empty($v['sku'])) {
+                    $groupedParts[] = $v['sku'];
+                }
+            }
+        }
+
+        $shortDesc = $this->text($p->get_short_description(), 500);
+        if ($groupedParts) {
+            $extra = implode(' ', array_values(array_unique($groupedParts)));
+            $combined = $shortDesc !== '' ? $shortDesc . ' ' . $extra : $extra;
+            $shortDesc = $this->text($combined, 2000);
+        }
+
+        $inStock = $p->is_in_stock();
+        $stockStatus = (string) $p->get_stock_status();
+        if ($isGrouped && $variations) {
+            $anyInStock = (bool) array_filter($variations, static fn (array $v) => $v['in_stock']);
+            $inStock = $anyInStock;
+            $stockStatus = $anyInStock ? 'instock' : 'outofstock';
         }
 
         $doc = [
@@ -56,11 +83,11 @@ final class ProductExtractor
             'title' => $this->text($p->get_name()),
             'categories' => $this->categories($id),
             'attributes' => $this->attributes($p),
-            'short_description' => $this->text($p->get_short_description(), 500),
+            'short_description' => $shortDesc,
             'price' => $price,
             'on_sale' => $p->is_on_sale(),
-            'in_stock' => $p->is_in_stock(),
-            'stock_status' => (string) $p->get_stock_status(),
+            'in_stock' => $inStock,
+            'stock_status' => $stockStatus,
             'popularity' => (float) $p->get_total_sales(),
             'created_at' => $p->get_date_created() ? $p->get_date_created()->getTimestamp() : 0,
             'url' => (string) get_permalink($id),
@@ -77,7 +104,10 @@ final class ProductExtractor
             $doc['image_url'] = $img;
         }
         if ($variations) {
-            $doc['variations'] = array_map(static fn (array $v) => array_diff_key($v, ['_gtin' => 1, '_price' => 1, '_regular' => 1]), $variations);
+            $doc['variations'] = array_map(
+                static fn (array $v) => array_diff_key($v, ['_gtin' => 1, '_price' => 1, '_regular' => 1, '_title' => 1]),
+                $variations
+            );
         }
         if ($doc['short_description'] === '') {
             unset($doc['short_description']);
@@ -99,7 +129,8 @@ final class ProductExtractor
     private function prices(\WC_Product $p, array $variations): array
     {
         if ($variations) {
-            $live = array_values(array_filter($variations, static fn ($v) => $v['in_stock'])) ?: $variations;
+            $priced = array_values(array_filter($variations, static fn ($v) => $v['_price'] > 0)) ?: $variations;
+            $live = array_values(array_filter($priced, static fn ($v) => $v['in_stock'])) ?: $priced;
             usort($live, static fn ($a, $b) => $a['_price'] <=> $b['_price']);
             return [$live[0]['_price'], $live[0]['_regular']];
         }
@@ -107,6 +138,31 @@ final class ProductExtractor
         $reg = $p->get_regular_price();
         $regular = $reg === '' ? null : (float) wc_get_price_to_display($p, ['price' => (float) $reg]);
         return [round($price, 2), $regular === null ? null : round($regular, 2)];
+    }
+
+    /** Linked child products of a grouped product -> searchable SKUs, GTINs, titles, price, stock. */
+    private function groupedChildren(\WC_Product $p): array
+    {
+        $out = [];
+        foreach ((array) $p->get_children() as $childId) {
+            $child = wc_get_product($childId);
+            if (!$child || $child->get_status() !== 'publish') {
+                continue;
+            }
+            $row = ['id' => (string) $childId];
+            $sku = trim((string) $child->get_sku());
+            if ($sku !== '' && $sku !== (string) $p->get_sku()) {
+                $row['sku'] = $sku;
+            }
+            $row['in_stock'] = $child->is_in_stock();
+            $row['_title'] = $this->text($child->get_name());
+            $reg = $child->get_regular_price();
+            $row['_price'] = round((float) wc_get_price_to_display($child), 2);
+            $row['_regular'] = $reg === '' ? null : round((float) wc_get_price_to_display($child, ['price' => (float) $reg]), 2);
+            $row['_gtin'] = $this->gtins($child);
+            $out[] = $row;
+        }
+        return $out;
     }
 
     private function variations(\WC_Product $p): array

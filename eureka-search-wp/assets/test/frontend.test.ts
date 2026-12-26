@@ -283,6 +283,37 @@ describe('Overlay', () => {
     expect(dlg?.hasAttribute('role')).toBe(false);
     expect(dlg?.hasAttribute('aria-modal')).toBe(false);
   });
+
+  it('neutralizes WoodMart ajax search class and skips identical didYouMean banner', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonRes({
+        q: 'thermosifonas',
+        corrected_from: 'thermosifonas',
+        found: 1,
+        page: 1,
+        hits: [{ id: '1', display_title: 'Θερμοσίφωνας', url: '/p/1', price: 100, on_sale: false, in_stock: true }],
+        took_ms: 2,
+      }),
+    );
+
+    document.body.innerHTML =
+      '<div class="wd-search-form"><form class="searchform woodmart-ajax-search" action="/"><input type="text" name="s"></form><div class="wd-search-results-wrapper"></div></div>';
+    const cfg = makeConfig();
+    initOverlay(cfg, new SearchClient(cfg.gatewayUrl, cfg.publicKey, 1500));
+
+    const form = document.querySelector('form')!;
+    expect(form.classList.contains('woodmart-ajax-search')).toBe(false);
+    expect(form.parentElement?.classList.contains('es-host-wrap')).toBe(true);
+
+    const input = document.querySelector<HTMLInputElement>('input[name="s"]')!;
+    input.value = 'thermosifonas';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(100);
+
+    const overlay = document.querySelector<HTMLElement>('.es-overlay')!;
+    expect(overlay.querySelector('.es-banner')).toBeNull();
+  });
 });
 
 describe('ResultsPage', () => {

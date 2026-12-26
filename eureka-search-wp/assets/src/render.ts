@@ -93,7 +93,7 @@ export function renderBanner(res: SearchResponse, cfg: EurekaConfig): HTMLElemen
       el('a', { class: 'es-btn-primary', href: res.redirect.url }, cfg.i18n.redirectCta),
     );
   }
-  if (res.corrected_from) {
+  if (res.corrected_from && res.q && res.corrected_from.trim().toLowerCase() !== res.q.trim().toLowerCase()) {
     return el('div', { class: 'es-banner' }, cfg.i18n.didYouMean.replace('%s', res.q));
   }
   if (res.relaxed) {

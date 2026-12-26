@@ -76,9 +76,15 @@ final class Hooks
         if (!$this->extractor->isIndexable($p)) {
             // only removals need speed; unknown changes go through the queue (it deletes in batches)
             $keys && array_intersect($keys, self::GATE_KEYS) ? $this->fast($id, 'delete') : (!$keys ? $this->dirty([$id]) : null);
+            if (!$keys || array_diff($keys, self::IGNORE_KEYS)) {
+                $this->dirtyGroupedParents($id);
+            }
             return;
         }
         $this->route($id, $keys);
+        if (!$keys || array_diff($keys, self::IGNORE_KEYS)) {
+            $this->dirtyGroupedParents($id);
+        }
     }
 
     public function onVariationSave(int $variationId): void
@@ -94,6 +100,7 @@ final class Hooks
     {
         if (Config::syncEnabled() && get_post_type($id) === 'product') {
             $this->fast($id, 'patch');
+            $this->dirtyGroupedParents($id);
         }
     }
 
@@ -134,6 +141,9 @@ final class Hooks
         }
         if ($post->post_type === 'product' && $old === 'publish') {
             $this->fast($post->ID, 'delete');
+            $this->dirtyGroupedParents($post->ID);
+        } elseif ($post->post_type === 'product' && $new === 'publish') {
+            $this->dirtyGroupedParents($post->ID);
         } elseif ($post->post_type === 'product_variation' && $post->post_parent) {
             $this->dirty([(int) $post->post_parent]);
         }
@@ -147,9 +157,44 @@ final class Hooks
         $type = get_post_type($postId);
         if ($type === 'product') {
             $this->fast($postId, 'delete');
+            $this->dirtyGroupedParents($postId);
         } elseif ($type === 'product_variation' && ($parent = (int) wp_get_post_parent_id($postId))) {
             $this->dirty([$parent]);
         }
+    }
+
+    /** Re-queue any parent grouped products that reference this child in `_children` meta. */
+    private function dirtyGroupedParents(int $childId): void
+    {
+        global $wpdb;
+        if (!$childId || !isset($wpdb)) {
+            return;
+        }
+        $likeInt = '%' . $wpdb->esc_like('i:' . $childId . ';') . '%';
+        $likeStr = '%' . $wpdb->esc_like('"' . $childId . '"') . '%';
+        $parentIds = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT DISTINCT pm.post_id FROM {$wpdb->postmeta} pm
+                 INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+                 WHERE pm.meta_key = '_children'
+                   AND p.post_type = 'product'
+                   AND p.post_status = 'publish'
+                   AND (pm.meta_value LIKE %s OR pm.meta_value LIKE %s)",
+                $likeInt,
+                $likeStr
+            )
+        );
+        if (!$parentIds) {
+            return;
+        }
+        $matched = [];
+        foreach ($parentIds as $pid) {
+            $children = get_post_meta((int) $pid, '_children', true);
+            if (is_array($children) && in_array($childId, array_map('intval', $children), true)) {
+                $matched[] = (int) $pid;
+            }
+        }
+        $this->dirty($matched);
     }
 
     // ---- taxonomies ----

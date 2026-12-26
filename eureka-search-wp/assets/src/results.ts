@@ -170,19 +170,32 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     drawer.querySelector('.es-icon-btn')?.addEventListener('click', () => drawer.close());
     wireDialogLightDismiss(drawer);
 
-    // Search bar
+    // Search bar (unified field: input + clear + optional voice + submit)
     const searchId = 'es-results-q';
     const input = el('input', { id: searchId, type: 'search', class: 'es-results-input', value: state.q, placeholder: cfg.i18n.searchPlaceholder });
+    const clearBtn = el('button', { type: 'button', class: 'es-icon-btn es-clear-btn', 'aria-label': cfg.i18n.clear, hidden: !state.q }, svgIcon(CLOSE_PATH));
+    clearBtn.addEventListener('click', () => {
+      input.value = '';
+      clearBtn.hidden = true;
+      input.focus();
+      if (state.q) updateState({ q: '', page: 1 });
+    });
+    input.addEventListener('input', () => {
+      clearBtn.hidden = !input.value;
+    });
+    const submitBtn = el('button', { type: 'submit', class: 'es-icon-btn es-submit-btn', 'aria-label': cfg.i18n.searchLabel }, svgIcon(SEARCH_PATH));
     const searchForm = el('form', { class: 'es-results-form' },
       el('label', { for: searchId, class: 'es-sr-only' }, cfg.i18n.searchLabel),
       input,
-      el('button', { type: 'submit', class: 'es-icon-btn', 'aria-label': cfg.i18n.searchLabel }, svgIcon(SEARCH_PATH)),
+      clearBtn,
+      submitBtn,
     );
     if (isVoiceSupported()) {
       const mic = el('button', { type: 'button', class: 'es-icon-btn es-mic-btn', 'aria-label': cfg.i18n.voiceStart, 'aria-pressed': 'false' }, svgIcon(MIC_PATH));
       const voice = createVoiceController(
         (text, isFinal) => {
           input.value = text;
+          clearBtn.hidden = !text;
           if (isFinal && text) updateState({ q: text, page: 1 });
         },
         (active) => {
@@ -192,7 +205,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
         cfg.locale.replace('_', '-') || 'el-GR',
       );
       mic.addEventListener('click', () => voice.toggle());
-      searchForm.insertBefore(mic, searchForm.lastElementChild);
+      searchForm.insertBefore(mic, submitBtn);
     }
     searchForm.addEventListener('submit', (e) => {
       e.preventDefault();

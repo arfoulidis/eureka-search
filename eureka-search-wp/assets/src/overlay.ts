@@ -251,6 +251,23 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     const host = form ?? input.parentElement;
     if (!host) continue;
     host.classList.add('es-form-anchor');
+    if (form?.parentElement) {
+      form.parentElement.classList.add('es-host-wrap');
+    }
+    if (form?.classList.contains('woodmart-ajax-search')) {
+      form.classList.remove('woodmart-ajax-search');
+    }
+    // Neutralize pre-bound theme autocomplete handlers (e.g. WoodMart devbridgeAutocomplete)
+    const jq = (window as unknown as { jQuery?: (el: Element) => { autocomplete?: (cmd: string) => void; off?: (ev: string) => void } }).jQuery;
+    if (typeof jq === 'function') {
+      try {
+        const $in = jq(input);
+        $in.autocomplete?.('dispose');
+        $in.off?.('.autocomplete');
+      } catch {
+        // ignore if theme uses a different plugin
+      }
+    }
 
     let gatewayFailed = false;
     let navItems: HTMLElement[] = [];
@@ -272,11 +289,28 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       cur.scrollIntoView?.({ block: 'nearest' });
     };
 
+    const clampOverlay = () => {
+      if (!open) return;
+      panel.style.insetInlineStart = '0px';
+      const rect = panel.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      if (!vw || !rect.width) return;
+      const pad = 12;
+      if (rect.right > vw - pad) {
+        const shift = Math.max(-rect.left + pad, vw - pad - rect.right);
+        panel.style.insetInlineStart = `${Math.round(shift)}px`;
+      } else if (rect.left < pad) {
+        panel.style.insetInlineStart = `${Math.round(pad - rect.left)}px`;
+      }
+    };
+
     const showPanel = () => {
-      if (open) return;
-      open = true;
-      panel.hidden = false;
-      input.setAttribute('aria-expanded', 'true');
+      if (!open) {
+        open = true;
+        panel.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+      }
+      clampOverlay();
     };
 
     const hidePanel = () => {
@@ -380,6 +414,8 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     document.addEventListener('pointerdown', (e) => {
       if (open && !host.contains(e.target as Node)) hidePanel();
     });
+
+    window.addEventListener('resize', clampOverlay, { passive: true });
 
     if (form) {
       form.addEventListener('submit', () => {
