@@ -34,6 +34,8 @@ export interface EurekaI18n {
   next: string;
   loading: string;
   redirectCta: string;
+  searchError?: string;
+  retry?: string;
 }
 
 export interface EurekaConfig {

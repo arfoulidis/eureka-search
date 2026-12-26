@@ -27,6 +27,9 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
 
 export class TenantRegistry {
   constructor(private tenants: Tenant[]) {}
+  replace(next: Tenant[]) {
+    this.tenants = next;
+  }
   all() {
     return this.tenants.filter((t) => t.active);
   }

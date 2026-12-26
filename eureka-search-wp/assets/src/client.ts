@@ -56,6 +56,7 @@ export class SearchClient {
       const res = await fetch(url, { method: 'GET', signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as SearchResponse;
+      if (ctrl.signal.aborted) throw ctrl.signal.reason ?? new DOMException('Aborted', 'AbortError');
       if (this.cache.size >= CACHE_MAX) {
         const oldest = this.cache.keys().next().value;
         if (oldest !== undefined) this.cache.delete(oldest);

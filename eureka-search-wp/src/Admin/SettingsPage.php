@@ -175,9 +175,13 @@ final class SettingsPage
     private function status(): void
     {
         $s = State::get();
+        $reState = get_option(State::REINDEX_STATE, null);
+        $reLabel = State::reindexing()
+            ? (is_array($reState) ? sprintf('yes (%d indexed so far)', (int) ($reState['indexed'] ?? 0)) : 'yes')
+            : 'no';
         $rows = [
             'Configured' => Config::isConfigured() ? 'yes' : 'no',
-            'Reindex running' => State::reindexing() ? 'yes' : 'no',
+            'Reindex running' => $reLabel,
             'Queue depth' => (string) (new QueueStore())->count(),
         ];
         foreach (['last_drain' => 'Last drain', 'last_reindex' => 'Last reindex', 'last_reconcile' => 'Last reconcile', 'last_error' => 'Last error'] as $k => $label) {

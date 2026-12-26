@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { AnalyticsStore } from '../src/analytics.js';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { AnalyticsStore, isSafeRedirectUrl, isSensitive } from '../src/analytics.js';
 import { buildApp } from '../src/app.js';
 import { openDb } from '../src/db.js';
 import { TenantRegistry } from '../src/tenants.js';
@@ -46,7 +49,14 @@ function makeEnv() {
     }),
   } as unknown as Typesense;
 
-  const app = buildApp({ ts, tenants, analytics, adminKey: 'adm_agency' });
+  const app = buildApp({
+    ts,
+    tenants,
+    analytics,
+    adminKey: 'adm_agency',
+    reloadTenants: async () => ({ count: tenants.all().length, added: [] }),
+    runBackup: async () => ({ snapshot: '/snapshots/ts-now', dbBackup: '/backups/eureka-now.db' }),
+  });
   return { db, analytics, app };
 }
 
@@ -178,10 +188,73 @@ describe('Events, Admin API & Embedded Dashboard', () => {
     const purge = await app.inject({ method: 'POST', url: '/v1/admin/purge', headers: { authorization: 'Bearer adm_agency' }, payload: { days: 90 } });
     expect(purge.statusCode).toBe(200);
 
-    // Embedded dashboard HTML
+    // Embedded dashboard HTML + security headers
     const html = await app.inject('/admin');
     expect(html.statusCode).toBe(200);
     expect(html.headers['content-type']).toContain('text/html');
+    expect(html.headers['x-frame-options']).toBe('DENY');
+    expect(html.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(html.headers['cache-control']).toBe('no-store');
     expect(html.body).toContain('Eureka Search Admin');
+
+    // Redirect URL validation blocks XSS & foreign origins, allows relative and own origin
+    for (const badUrl of ['javascript:alert(1)', '//evil.gr/phish', 'https://evil.gr/x', 'data:text/html,hi']) {
+      const bad = await app.inject({
+        method: 'POST',
+        url: '/v1/admin/tenants/pharm/rules',
+        headers: { authorization: 'Bearer ing_pharm' },
+        payload: { kind: 'redirect', payload: { match: ['test'], url: badUrl } },
+      });
+      expect(bad.statusCode, badUrl).toBe(400);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/v1/admin/tenants/pharm/rules',
+          headers: { authorization: 'Bearer ing_pharm' },
+          payload: { kind: 'redirect', payload: { match: ['shipping'], url: '/shipping-info' } },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/v1/admin/tenants/pharm/rules',
+          headers: { authorization: 'Bearer ing_pharm' },
+          payload: { kind: 'redirect', payload: { match: ['offers'], url: 'https://pharm.gr/offers' } },
+        })
+      ).statusCode,
+    ).toBe(201);
+
+    // Agency reload & backup endpoints
+    expect((await app.inject({ method: 'POST', url: '/v1/admin/reload', headers: { authorization: 'Bearer ing_pharm' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/v1/admin/reload', headers: { authorization: 'Bearer adm_agency' } })).json()).toEqual({ count: 2, added: [] });
+    expect((await app.inject({ method: 'POST', url: '/v1/admin/backup', headers: { authorization: 'Bearer adm_agency' } })).statusCode).toBe(200);
+  });
+
+  it('skips popularQueries SQL on non-empty search, guards ReDoS patterns, and backs up SQLite', async () => {
+    const { analytics, app } = makeEnv();
+    const popSpy = vi.spyOn(analytics, 'popularQueries');
+    await app.inject('/v1/search?q=κρεμα&key=pub_pharm');
+    expect(popSpy).not.toHaveBeenCalled();
+    await app.inject('/v1/search?q=&key=pub_pharm');
+    expect(popSpy).toHaveBeenCalledTimes(1);
+
+    // ReDoS nested quantifier rejected safely
+    expect(isSensitive('aaaaaaaaaaaaaaaaaaaaaaaaaaaa!', ['/(a+)+$/'])).toBe(false);
+    expect(isSafeRedirectUrl('/ok')).toBe(true);
+    expect(isSafeRedirectUrl('javascript:alert(1)')).toBe(false);
+
+    // SQLite VACUUM INTO backup
+    const dir = mkdtempSync(join(tmpdir(), 'eureka-bk-'));
+    try {
+      const dest = join(dir, 'snap.db');
+      analytics.backupTo(dest);
+      expect(existsSync(dest)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -24,35 +24,91 @@ export interface StoredRule {
 const MAX_EPHEMERAL = 5000;
 const EPHEMERAL_TTL_SEC = 300;
 const REFORMULATION_WINDOW_SEC = 120;
+const POPULAR_CACHE_TTL_SEC = 300;
+const MAX_REGEX_LEN = 200;
 
 const normQuery = (q: string) => fold(q).trim().replace(/\s+/g, ' ').slice(0, 120);
 const dayStr = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
 
-export function isSensitive(queryNorm: string, patterns?: string[]): boolean {
+type CompiledMatcher = { kind: 'regex'; re: RegExp } | { kind: 'literal'; needle: string };
+const compiledPatternCache = new Map<string, CompiledMatcher[]>();
+
+/** Heuristic guard against catastrophic backtracking (nested quantifiers). */
+function isSafeRegexSource(src: string): boolean {
+  if (!src || src.length > MAX_REGEX_LEN) return false;
+  if (/(\([^()]*[+*?][^()]*\))\s*([+*?]|\{\d+)/.test(src)) return false;
+  if (/([+*?]|\{\d+,?\d*\})\s*([+*?]|\{\d+)/.test(src)) return false;
+  return true;
+}
+
+function getCompiledMatchers(patterns?: string[]): CompiledMatcher[] {
   const envRaw = process.env.SENSITIVE_QUERY_DENYLIST ?? '';
+  const key = `${(patterns ?? []).join('\0')}\x01${envRaw}`;
+  const cached = compiledPatternCache.get(key);
+  if (cached) return cached;
+
   const all = [
     ...(patterns ?? []),
     ...envRaw.split(',').map((s) => s.trim()).filter(Boolean),
   ];
+  const matchers: CompiledMatcher[] = [];
   for (const p of all) {
     if (!p) continue;
     if (p.startsWith('/') && p.lastIndexOf('/') > 0) {
       const last = p.lastIndexOf('/');
-      try {
-        const re = new RegExp(p.slice(1, last), p.slice(last + 1) || 'i');
-        if (re.test(queryNorm)) return true;
-        continue;
-      } catch {
-        // invalid regex falls back to literal substring
+      const src = p.slice(1, last);
+      const flags = p.slice(last + 1) || 'i';
+      if (isSafeRegexSource(src)) {
+        try {
+          matchers.push({ kind: 'regex', re: new RegExp(src, flags) });
+          continue;
+        } catch {
+          // invalid regex falls back to literal substring
+        }
       }
     }
-    if (queryNorm.includes(fold(p).trim())) return true;
+    const needle = fold(p).trim();
+    if (needle) matchers.push({ kind: 'literal', needle });
+  }
+  if (compiledPatternCache.size >= 100) {
+    const oldest = compiledPatternCache.keys().next().value;
+    if (oldest !== undefined) compiledPatternCache.delete(oldest);
+  }
+  compiledPatternCache.set(key, matchers);
+  return matchers;
+}
+
+export function isSensitive(queryNorm: string, patterns?: string[]): boolean {
+  for (const m of getCompiledMatchers(patterns)) {
+    if (m.kind === 'regex') {
+      if (m.re.test(queryNorm)) return true;
+    } else if (queryNorm.includes(m.needle)) {
+      return true;
+    }
   }
   return false;
 }
 
+/** Allow only safe relative paths (`/foo`) or http(s) URLs matching an allowed tenant origin. */
+export function isSafeRedirectUrl(url: string, allowedOrigins?: string[]): boolean {
+  if (!url || /[\r\n\t\0]/.test(url)) return false;
+  if (url.startsWith('/')) {
+    return !url.startsWith('//') && !url.startsWith('/\\');
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (!allowedOrigins?.length) return false;
+    return allowedOrigins.includes(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
 export class AnalyticsStore {
   private ephemeral = new Map<string, { q: string; ts: number }>();
+  private rulesCache = new Map<string, TenantRules>();
+  private popularCache = new Map<string, { at: number; queries: string[] }>();
 
   constructor(private readonly db: DatabaseSync) {}
 
@@ -216,6 +272,11 @@ export class AnalyticsStore {
   }
 
   popularQueries(tenantId: string, days = 30, limit = 6, nowSec = Math.floor(Date.now() / 1000)): string[] {
+    const cacheKey = `${tenantId}:${days}:${limit}`;
+    const cached = this.popularCache.get(cacheKey);
+    if (cached && Math.abs(nowSec - cached.at) < POPULAR_CACHE_TTL_SEC) {
+      return cached.queries;
+    }
     const sinceDay = dayStr(nowSec - (Math.max(1, days) - 1) * 86400);
     const rows = this.db.prepare(`
       SELECT query_norm AS query, COUNT(*) AS cnt
@@ -226,13 +287,22 @@ export class AnalyticsStore {
       ORDER BY cnt DESC
       LIMIT ?
     `).all(tenantId, sinceDay, limit) as Array<{ query: string; cnt: number }>;
-    return rows.map((r) => r.query);
+    const queries = rows.map((r) => r.query);
+    this.popularCache.set(cacheKey, { at: nowSec, queries });
+    return queries;
   }
 
   purgeExpired(retentionDays = 90, nowSec = Math.floor(Date.now() / 1000)): { deleted: number } {
     const cutoff = nowSec - Math.max(1, retentionDays) * 86400;
     const res = this.db.prepare('DELETE FROM search_events WHERE ts < ?').run(cutoff);
+    this.popularCache.clear();
     return { deleted: Number(res.changes ?? 0) };
+  }
+
+  /** Online SQLite snapshot backup via VACUUM INTO (safe with WAL). */
+  backupTo(destPath: string): void {
+    const escaped = destPath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
   }
 
   // ---- Runtime rules CRUD ----
@@ -253,6 +323,8 @@ export class AnalyticsStore {
   }
 
   tenantRules(tenantId: string): TenantRules {
+    const cached = this.rulesCache.get(tenantId);
+    if (cached) return cached;
     const synonyms: SynonymRule[] = [];
     const redirects: RedirectRule[] = [];
     const pins: PinRule[] = [];
@@ -261,7 +333,9 @@ export class AnalyticsStore {
       else if (r.kind === 'redirect') redirects.push(r.payload as RedirectRule);
       else if (r.kind === 'pin') pins.push(r.payload as PinRule);
     }
-    return { synonyms, redirects, pins };
+    const rules = { synonyms, redirects, pins };
+    this.rulesCache.set(tenantId, rules);
+    return rules;
   }
 
   addRule(
@@ -269,22 +343,26 @@ export class AnalyticsStore {
     kind: 'synonym' | 'redirect' | 'pin',
     payload: unknown,
     nowSec = Math.floor(Date.now() / 1000),
+    allowedOrigins?: string[],
   ): StoredRule {
-    const clean = validateRulePayload(kind, payload);
+    const clean = validateRulePayload(kind, payload, allowedOrigins);
     const res = this.db.prepare(`
       INSERT INTO tenant_rules (tenant_id, kind, payload, created_at)
       VALUES (?, ?, ?, ?)
     `).run(tenantId, kind, JSON.stringify(clean), nowSec);
+    this.rulesCache.delete(tenantId);
     return { id: Number(res.lastInsertRowid), kind, payload: clean, created_at: nowSec };
   }
 
   deleteRule(tenantId: string, id: number): boolean {
     const res = this.db.prepare('DELETE FROM tenant_rules WHERE tenant_id = ? AND id = ?').run(tenantId, id);
-    return Number(res.changes ?? 0) > 0;
+    const ok = Number(res.changes ?? 0) > 0;
+    if (ok) this.rulesCache.delete(tenantId);
+    return ok;
   }
 }
 
-function validateRulePayload(kind: string, raw: unknown): SynonymRule | RedirectRule | PinRule {
+function validateRulePayload(kind: string, raw: unknown, allowedOrigins?: string[]): SynonymRule | RedirectRule | PinRule {
   if (!raw || typeof raw !== 'object') throw new Error('rule payload object required');
   const p = raw as Record<string, unknown>;
   if (kind === 'synonym') {
@@ -306,6 +384,9 @@ function validateRulePayload(kind: string, raw: unknown): SynonymRule | Redirect
     const url = String(p.url ?? '').trim();
     const label = p.label ? String(p.label).trim() : undefined;
     if (!match.length || !url) throw new Error('redirect requires match[] and url');
+    if (!isSafeRedirectUrl(url, allowedOrigins)) {
+      throw new Error('redirect url must be a relative path (/) or match an allowed tenant origin');
+    }
     return label ? { match, url, label } : { match, url };
   }
   if (kind === 'pin') {

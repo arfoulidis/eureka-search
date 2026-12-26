@@ -6,6 +6,7 @@ namespace EurekaSearch;
 final class State
 {
     public const REINDEXING = 'eureka_search_reindexing';
+    public const REINDEX_STATE = 'eureka_search_reindex_state';
     public const STATUS = 'eureka_search_status';
     public const TAX_DIRTY = 'eureka_search_tax_dirty';
     public const FAST_DOWN = 'eureka_search_fast_down';

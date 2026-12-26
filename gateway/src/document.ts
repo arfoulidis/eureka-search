@@ -84,11 +84,17 @@ export function buildProductDoc(p: IngestProduct): Record<string, unknown> {
 
 /** Fast stock/price PATCH payload (plan 6.2). Only fields that change. */
 export function buildStockPatch(p: Pick<IngestProduct, 'in_stock' | 'stock_status' | 'price' | 'regular_price' | 'on_sale' | 'variations'>) {
+  const onSale = p.on_sale ?? (p.regular_price !== undefined && p.regular_price > p.price);
+  const discount =
+    onSale && p.regular_price !== undefined && p.regular_price > p.price
+      ? Math.round((1 - p.price / p.regular_price) * 100)
+      : 0;
   return {
     in_stock: p.in_stock,
     stock_status: p.stock_status ?? (p.in_stock ? 'instock' : 'outofstock'),
     price: p.price,
-    on_sale: p.on_sale ?? (p.regular_price !== undefined && p.regular_price > p.price),
+    on_sale: onSale,
+    discount_percent: discount,
     ...(p.regular_price !== undefined && { regular_price: p.regular_price }),
     ...(p.variations && { variants: p.variations }),
   };

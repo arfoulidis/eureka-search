@@ -43,10 +43,7 @@ final class Plugin
         });
         add_action(self::REINDEX, static function (): void {
             try {
-                if (function_exists('set_time_limit')) {
-                    @set_time_limit(0);
-                }
-                Indexer::make()->reindex();
+                Indexer::make()->reindexStep();
             } catch (\Throwable $e) {
                 State::error('reindex: ' . $e->getMessage());
             }

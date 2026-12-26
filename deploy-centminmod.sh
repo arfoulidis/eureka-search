@@ -127,6 +127,8 @@ HAD_ZONES=0
 cat > "${ZONES_CONF}" <<EOF
 # Managed by eureka/deploy-centminmod.sh
 limit_req_zone \$binary_remote_addr zone=eureka_search:10m rate=10r/s;
+limit_req_zone \$binary_remote_addr zone=eureka_events:10m rate=5r/s;
+limit_req_zone \$binary_remote_addr zone=eureka_admin:10m rate=2r/s;
 proxy_cache_path ${CACHE_DIR} levels=1:2 keys_zone=eureka_edge:10m max_size=100m inactive=2m use_temp_path=off;
 
 upstream eureka_gateway {
@@ -167,6 +169,33 @@ location = /v1/search {
   proxy_cache_valid 200 30s;
   proxy_cache_lock on;
   proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+}
+
+location = /v1/events {
+  limit_req zone=eureka_events burst=15 nodelay;
+  limit_req_status 429;
+  proxy_pass http://eureka_gateway;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Origin $http_origin;
+  proxy_connect_timeout 5s;
+  proxy_read_timeout 10s;
+}
+
+location ^~ /v1/admin/ {
+  limit_req zone=eureka_admin burst=10 nodelay;
+  limit_req_status 429;
+  proxy_pass http://eureka_gateway;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_connect_timeout 5s;
+  proxy_read_timeout 60s;
 }
 
 location / {

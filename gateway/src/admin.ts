@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AnalyticsStore } from './analytics.js';
 import { dashboardHtml } from './dashboard.js';
+import { RateLimiter } from './ratelimit.js';
 import { mergeRules } from './rules.js';
 import type { Searcher, SortKey } from './search.js';
 import type { Tenant, TenantRegistry } from './tenants.js';
@@ -14,6 +15,9 @@ export interface AdminDeps {
   analytics?: AnalyticsStore;
   adminKey?: string;
   searcher: Searcher;
+  adminPerMinutePerIp?: number;
+  reloadTenants?: () => Promise<{ count: number; added: string[] }>;
+  runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null }>;
 }
 
 type Actor = { role: 'agency'; tenantId: null } | { role: 'tenant'; tenantId: string };
@@ -23,8 +27,13 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const adminKey = deps.adminKey ?? process.env.ADMIN_API_KEY ?? '';
+  const adminPerIp = new RateLimiter(deps.adminPerMinutePerIp ?? 60, Math.min(20, deps.adminPerMinutePerIp ?? 60));
 
   const authorize = (req: FastifyRequest, reply: FastifyReply): Actor | undefined => {
+    if (!adminPerIp.take(req.ip)) {
+      reply.header('Retry-After', '5').code(429).send({ error: 'rate limited' });
+      return undefined;
+    }
     const key = bearer(req);
     if (!key) {
       reply.code(401).send({ error: 'missing admin key' });
@@ -55,7 +64,17 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
   };
 
   app.get('/admin', async (_req, reply) => {
-    return reply.header('Content-Type', 'text/html; charset=utf-8').send(dashboardHtml());
+    return reply
+      .header('Content-Type', 'text/html; charset=utf-8')
+      .header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      )
+      .header('X-Frame-Options', 'DENY')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .send(dashboardHtml());
   });
 
   app.get('/v1/admin/tenants', async (req, reply) => {
@@ -138,7 +157,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     if (!deps.analytics) return reply.code(503).send({ error: 'analytics store not enabled' });
     const body = (req.body ?? {}) as { kind?: 'synonym' | 'redirect' | 'pin'; payload?: unknown };
     try {
-      const rule = deps.analytics.addRule(t.id, body.kind as 'synonym' | 'redirect' | 'pin', body.payload);
+      const rule = deps.analytics.addRule(t.id, body.kind as 'synonym' | 'redirect' | 'pin', body.payload, undefined, t.origins);
       return reply.code(201).send(rule);
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
@@ -179,5 +198,21 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     if (!deps.analytics) return { deleted: 0 };
     const days = Number(((req.body ?? {}) as { days?: number }).days ?? 90);
     return deps.analytics.purgeExpired(Number.isFinite(days) ? days : 90);
+  });
+
+  app.post('/v1/admin/reload', async (req, reply) => {
+    const actor = authorize(req, reply);
+    if (!actor) return reply;
+    if (actor.role !== 'agency') return reply.code(403).send({ error: 'agency key required' });
+    if (!deps.reloadTenants) return reply.code(503).send({ error: 'tenant reload not configured' });
+    return deps.reloadTenants();
+  });
+
+  app.post('/v1/admin/backup', async (req, reply) => {
+    const actor = authorize(req, reply);
+    if (!actor) return reply;
+    if (actor.role !== 'agency') return reply.code(403).send({ error: 'agency key required' });
+    if (!deps.runBackup) return reply.code(503).send({ error: 'backups not configured' });
+    return deps.runBackup();
   });
 }

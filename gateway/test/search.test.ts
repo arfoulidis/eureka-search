@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { buildProductDoc } from '../src/document.js';
+import { buildProductDoc, buildStockPatch } from '../src/document.js';
 import { SearchError, Searcher, buildChannels, buildIdentifierSearch, guardQuery, mergeChannels, validateFilter } from '../src/search.js';
 import { TenantRegistry } from '../src/tenants.js';
 import { type SearchHit, type SearchResult, type Typesense, TypesenseError } from '../src/typesense/client.js';
@@ -121,7 +121,14 @@ describe('Searcher', () => {
     const f2 = fake((s) => (String(s.q).includes('iphone') ? res('a', 'b', 'c') : res()));
     const out = await new Searcher(f2.ts).search('t', { q: 'ιπηονε' });
     expect(out.response.corrected_from).toBe('ιπηονε');
+    expect(out.response.q).toBe('iphone');
     expect(out.response.found).toBe(3);
+  });
+  it('found uses true channel found count when catalog matches exceed CHANNEL_DEPTH', async () => {
+    const f = fake(() => ({ found: 320, hits: [hit('p1'), hit('p2'), hit('p3')] }));
+    const out = await new Searcher(f.ts).search('t', { q: 'κρεμα', perPage: 20 });
+    expect(out.response.found).toBe(320);
+    expect(out.response.hits).toHaveLength(3);
   });
   it('relaxed pass flagged', async () => {
     const f = fake((s) => (s.drop_tokens_threshold === 1 ? res('a') : res()));
@@ -134,6 +141,25 @@ describe('Searcher', () => {
     expect(out.response.found).toBe(1); // relaxed pass ran on `usb` only
     const relaxedReq = f.calls.flat().find((s) => s.drop_tokens_threshold === 1)!;
     expect(relaxedReq.q).toBe('usb');
+  });
+  it('joins split model numbers (katsavidi 884 11 -> katsavidi 88411) without relaxing exact hit', async () => {
+    const f = fake((s) => {
+      const q = String(s.q);
+      if (q.includes('88411')) return res('force_88411');
+      if (s.drop_tokens_threshold === 1) return res('noise_1', 'noise_2', 'noise_3');
+      return res();
+    });
+    const out = await new Searcher(f.ts).search('t', { q: 'katsavidi 884 11' });
+    expect(out.response.hits.map((h) => h.id)).toEqual(['force_88411']);
+    expect(out.response.relaxed).toBeUndefined();
+  });
+  it('relaxed pass drops bare numbers when alphabetic words exist so numbers cannot hijack results', async () => {
+    const f = fake((s) => (s.drop_tokens_threshold === 1 && String(s.q) === 'katsavidi' ? res('screw_1', 'screw_2') : res()));
+    const out = await new Searcher(f.ts).search('t', { q: 'katsavidi 999 11' });
+    expect(out.response.relaxed).toBe(true);
+    expect(out.response.hits.map((h) => h.id)).toEqual(['screw_1', 'screw_2']);
+    const relaxedReqs = f.calls.flat().filter((s) => s.drop_tokens_threshold === 1);
+    expect(relaxedReqs.every((r) => !String(r.q).includes('11') && !String(r.q).includes('999'))).toBe(true);
   });
   it('gibberish -> clean zero', async () => {
     const f = fake(() => res());
@@ -186,6 +212,11 @@ describe('document builder', () => {
   it('doc fields exist in schema', () => {
     const names = new Set(productSchema('x').fields.map((f) => f.name).concat('id'));
     for (const k of Object.keys(doc)) expect(names.has(k), k).toBe(true);
+  });
+  it('buildStockPatch updates and clears discount_percent', () => {
+    expect(buildStockPatch({ in_stock: true, price: 7, regular_price: 10 }).discount_percent).toBe(30);
+    expect(buildStockPatch({ in_stock: true, price: 10, regular_price: 10, on_sale: false }).discount_percent).toBe(0);
+    expect(buildStockPatch({ in_stock: false, price: 10 }).discount_percent).toBe(0);
   });
 });
 

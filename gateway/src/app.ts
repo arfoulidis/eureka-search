@@ -17,14 +17,27 @@ export interface AppDeps {
   tenants: TenantRegistry;
   analytics?: AnalyticsStore;
   adminKey?: string;
+  trustProxy?: boolean | string | string[];
   searchPerMinutePerIp?: number;
   searchPerMinutePerTenant?: number;
+  adminPerMinutePerIp?: number;
+  reloadTenants?: () => Promise<{ count: number; added: string[] }>;
+  runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null }>;
 }
 
 const bearer = (req: FastifyRequest) => req.headers.authorization?.replace(/^Bearer\s+/i, '');
 
+function resolveTrustProxy(v?: boolean | string | string[]): boolean | string | string[] {
+  if (v !== undefined) return v;
+  const raw = process.env.TRUST_PROXY?.trim();
+  if (!raw) return 'loopback, linklocal, uniquelocal';
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return raw;
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const app = Fastify({ trustProxy: true, bodyLimit: 8 * 1024 * 1024, logger: { level: process.env.LOG_LEVEL ?? 'info', redact: ['req.headers.authorization', 'req.query.key', 'req.url'] } });
+  const app = Fastify({ trustProxy: resolveTrustProxy(deps.trustProxy), bodyLimit: 8 * 1024 * 1024, logger: { level: process.env.LOG_LEVEL ?? 'info', redact: ['req.headers.authorization', 'req.query.key', 'req.url'] } });
   const searcher = new Searcher(deps.ts);
   const perIp = new RateLimiter(deps.searchPerMinutePerIp ?? 120, 30);
   const perTenant = new RateLimiter(deps.searchPerMinutePerTenant ?? 6000, 600);
@@ -92,10 +105,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get('/v1/search', async (req, reply) => {
     const t = publicTenant(req, reply);
     if (!t) return reply;
+    const sp = params(req.query as SearchQuery);
     const rules = mergeRules({ synonyms: t.synonyms, redirects: t.redirects, pins: t.pins }, deps.analytics?.tenantRules(t.id));
-    const livePopular = deps.analytics?.popularQueries(t.id);
-    const popularQueries = livePopular?.length ? livePopular : t.popularQueries;
-    const { response } = await searcher.search(t.id, { ...params(req.query as SearchQuery), popularQueries, rules });
+    let popularQueries: string[] | undefined;
+    if (!sp.q.trim()) {
+      const livePopular = deps.analytics?.popularQueries(t.id);
+      popularQueries = livePopular?.length ? livePopular : t.popularQueries;
+    }
+    const { response } = await searcher.search(t.id, { ...sp, popularQueries, rules });
     return reply.header('Cache-Control', 'public, max-age=30').send(response);
   });
 
@@ -254,6 +271,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     analytics: deps.analytics,
     adminKey: deps.adminKey,
     searcher,
+    adminPerMinutePerIp: deps.adminPerMinutePerIp,
+    reloadTenants: deps.reloadTenants,
+    runBackup: deps.runBackup,
   });
 
   return app;

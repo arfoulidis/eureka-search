@@ -20,6 +20,7 @@ final class Hooks
     private const GATE_KEYS = ['status', 'catalog_visibility', 'post_password', 'stock_status'];
     /** More fast-lane ids than this in one request => bulk job, use the queue. */
     public const FAST_LIMIT = 10;
+    private const HAS_GROUPED_TRANSIENT = 'eureka_search_has_grouped';
 
     /** @var array<int, string[]> */
     private array $changes = [];
@@ -72,6 +73,9 @@ final class Hooks
         $p = wc_get_product($id);
         if (!$p || $p->is_type('variation')) {
             return;
+        }
+        if ($p->is_type('grouped')) {
+            set_transient(self::HAS_GROUPED_TRANSIENT, 'yes', HOUR_IN_SECONDS);
         }
         if (!$this->extractor->isIndexable($p)) {
             // only removals need speed; unknown changes go through the queue (it deletes in batches)
@@ -163,11 +167,31 @@ final class Hooks
         }
     }
 
+    private function hasGroupedProducts(): bool
+    {
+        global $wpdb;
+        $cached = get_transient(self::HAS_GROUPED_TRANSIENT);
+        if ($cached === 'yes') {
+            return true;
+        }
+        if ($cached === 'no') {
+            return false;
+        }
+        if (!isset($wpdb)) {
+            return false;
+        }
+        $exists = (bool) $wpdb->get_var(
+            "SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key = '_children' LIMIT 1"
+        );
+        set_transient(self::HAS_GROUPED_TRANSIENT, $exists ? 'yes' : 'no', HOUR_IN_SECONDS);
+        return $exists;
+    }
+
     /** Re-queue any parent grouped products that reference this child in `_children` meta. */
     private function dirtyGroupedParents(int $childId): void
     {
         global $wpdb;
-        if (!$childId || !isset($wpdb)) {
+        if (!$childId || !isset($wpdb) || !$this->hasGroupedProducts()) {
             return;
         }
         $likeInt = '%' . $wpdb->esc_like('i:' . $childId . ';') . '%';

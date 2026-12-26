@@ -299,6 +299,10 @@ button.es-sug.is-active {
   background: var(--es-surface);
   font-size: 14px;
 }
+.es-banner-error {
+  border: 1px solid var(--es-sale);
+  color: var(--es-sale);
+}
 .es-empty { margin: 12px 0; color: var(--es-muted); font-size: 14px; }
 
 /* Native dialogs: scroll containment + scoped [open] display */

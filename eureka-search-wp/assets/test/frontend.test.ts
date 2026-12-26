@@ -111,6 +111,14 @@ describe('highlightTitle & URL/filter helpers', () => {
     expect(host.textContent).toBe('Frezyderm Αντηλιακή Κρέμα Καφές');
   });
 
+  it('highlights Greek words from Greeklish queries (katsavidi 88411)', () => {
+    const host = document.createElement('div');
+    host.appendChild(highlightTitle('FORCE 88411 Επαγωγικό δοκιμαστικό κατσαβίδι', 'katsavidi 88411'));
+    const marks = Array.from(host.querySelectorAll('mark')).map((m) => m.textContent);
+    expect(marks).toEqual(['88411', 'κατσαβίδι']);
+    expect(host.textContent).toBe('FORCE 88411 Επαγωγικό δοκιμαστικό κατσαβίδι');
+  });
+
   it('escapes HTML payloads safely (zero innerHTML / XSS)', () => {
     const host = document.createElement('div');
     host.appendChild(highlightTitle('<img src=x onerror=alert(1)> Κρέμα', 'img'));
@@ -314,6 +322,87 @@ describe('Overlay', () => {
     const overlay = document.querySelector<HTMLElement>('.es-overlay')!;
     expect(overlay.querySelector('.es-banner')).toBeNull();
   });
+
+  it('blocks javascript: redirect URLs and renders layout-corrected didYouMean banner', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        q: 'evil',
+        found: 0,
+        page: 1,
+        hits: [],
+        redirect: { url: 'javascript:alert(1)', label: 'Click' },
+        took_ms: 1,
+      }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        q: 'iphone',
+        corrected_from: 'ιπηονε',
+        found: 1,
+        page: 1,
+        hits: [{ id: '1', display_title: 'iPhone 16', url: '/p/1', price: 999, on_sale: false, in_stock: true }],
+        took_ms: 2,
+      }),
+    );
+
+    document.body.innerHTML = '<form action="/"><input type="search" name="s"></form>';
+    const cfg = makeConfig();
+    initOverlay(cfg, new SearchClient(cfg.gatewayUrl, cfg.publicKey, 1500));
+
+    const input = document.querySelector<HTMLInputElement>('input[name="s"]')!;
+    const overlay = document.querySelector<HTMLElement>('.es-overlay')!;
+
+    input.value = 'evil';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(overlay.querySelector('a[href^="javascript:"]')).toBeNull();
+
+    input.value = 'ιπηονε';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(overlay.querySelector('.es-banner')?.textContent).toContain('iphone');
+  });
+
+  it('delays overlay search telemetry until typing pauses instead of logging every prefix', async () => {
+    vi.useFakeTimers();
+    const blobs: Blob[] = [];
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: vi.fn((_url: string, blob: Blob) => {
+        blobs.push(blob);
+        return true;
+      }),
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const q = new URL(String(url)).searchParams.get('q') ?? '';
+      return jsonRes({ q, found: 3, page: 1, hits: sampleRes.hits, took_ms: 1 });
+    });
+
+    document.body.innerHTML = '<form action="/"><input type="search" name="s"></form>';
+    const cfg = makeConfig({ analyticsEnabled: true });
+    initOverlay(cfg, new SearchClient(cfg.gatewayUrl, cfg.publicKey, 1500));
+    const input = document.querySelector<HTMLInputElement>('input[name="s"]')!;
+
+    input.value = 'αντ';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(120);
+    input.value = 'αντηλιακη';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(blobs).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(blobs).toHaveLength(1);
+    vi.useRealTimers();
+    const text = await new Promise<string>((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.readAsText(blobs[0]!);
+    });
+    expect(JSON.parse(text).q).toBe('αντηλιακη');
+  });
 });
 
 describe('ResultsPage', () => {
@@ -384,6 +473,45 @@ describe('ResultsPage', () => {
     await vi.waitFor(() => expect(replaceMock).toHaveBeenCalledTimes(1));
     expect(replaceMock.mock.calls[0]![0]).toContain('eureka_fallback=1');
     Object.defineProperty(window, 'location', { configurable: true, value: origLocation });
+  });
+
+  it('keeps filter drawer open across checkbox toggles and shows retry alert on subsequent error', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockResolvedValueOnce(jsonRes(facetRes));
+    fetchMock.mockResolvedValueOnce(jsonRes(facetRes));
+    fetchMock.mockRejectedValueOnce(new Error('transient timeout'));
+    fetchMock.mockResolvedValueOnce(jsonRes(facetRes));
+
+    window.history.replaceState(null, '', '/?s=%CE%BA%CF%81%CE%AD%CE%BC%CE%B1');
+    document.body.innerHTML = '<div id="eureka-search-results" data-query="κρέμα"></div>';
+    const cfg = makeConfig({ isResultsPage: true });
+    initResults(cfg, new SearchClient(cfg.gatewayUrl, cfg.publicKey, 1500));
+
+    await vi.waitFor(() => expect(document.querySelectorAll('.es-grid .es-card')).toHaveLength(2));
+
+    const drawer = document.querySelector<HTMLDialogElement>('dialog.es-drawer')!;
+    const searchInput = document.querySelector<HTMLInputElement>('#es-results-q')!;
+    drawer.showModal();
+    expect(drawer.hasAttribute('open')).toBe(true);
+
+    // Toggle checkbox inside drawer -> drawer must remain same mounted element and stay open
+    const drawerCb = drawer.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    drawerCb.checked = true;
+    drawerCb.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('dialog.es-drawer')).toBe(drawer);
+    expect(drawer.hasAttribute('open')).toBe(true);
+    expect(document.querySelector('#es-results-q')).toBe(searchInput);
+
+    // Next filter fails -> shows alert banner with retry button instead of failing silently
+    const sort = document.querySelector<HTMLSelectElement>('.es-sort')!;
+    sort.value = 'newest';
+    sort.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(document.querySelector('.es-banner-error[role="alert"]')).not.toBeNull());
+
+    document.querySelector<HTMLButtonElement>('.es-banner-error button')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.es-banner-error')).toBeNull());
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 });
 

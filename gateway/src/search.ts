@@ -93,6 +93,28 @@ export function guardQuery(q: string): string {
   return cut.split(/\s+/).slice(0, MAX_QUERY_TOKENS).join(' ');
 }
 
+/** Join adjacent pure-digit tokens (e.g. `katsavidi 884 11` -> `katsavidi 88411`) when combined length is 4..14. */
+export function joinAdjacentDigits(tokens: string[]): string | null {
+  const out: string[] = [];
+  let changed = false;
+  for (let i = 0; i < tokens.length; ) {
+    if (/^\d+$/.test(tokens[i]!)) {
+      let j = i + 1;
+      while (j < tokens.length && /^\d+$/.test(tokens[j]!)) j++;
+      const joined = tokens.slice(i, j).join('');
+      if (j - i >= 2 && joined.length >= 4 && joined.length <= 14) {
+        out.push(joined);
+        changed = true;
+        i = j;
+        continue;
+      }
+    }
+    out.push(tokens[i]!);
+    i++;
+  }
+  return changed ? out.join(' ') : null;
+}
+
 const FILTER_FIELDS = new Set([
   'facet_categories', 'facet_brand', 'brand_folded', 'categories_folded', 'price', 'on_sale', 'in_stock',
   'stock_status', 'regular_price', 'variants', 'facet_attributes',
@@ -365,8 +387,10 @@ export class Searcher {
     if (sortBy === undefined) throw new SearchError(400, `unknown sort: ${p.sort}`);
 
     const ex: Explain = { analysis: analyze(q, 'query'), layout_candidate: layoutCandidate(q), stages, channels: [] };
-    const finish = (r: Omit<SearchResponse, 'took_ms' | 'page' | 'q'>): { response: SearchResponse; explain?: Explain } => ({
-      response: { q, page, took_ms: Math.round(performance.now() - t0), ...r },
+    const finish = (
+      r: Omit<SearchResponse, 'took_ms' | 'page' | 'q'> & { q?: string },
+    ): { response: SearchResponse; explain?: Explain } => ({
+      response: { q: r.q ?? q, page, took_ms: Math.round(performance.now() - t0), ...r },
       explain: explain ? ex : undefined,
     });
     const slice = (ranked: Ranked[]) => (perPage === 0 ? [] : ranked.slice((page - 1) * perPage, page * perPage).map((r) => r.doc));
@@ -405,6 +429,7 @@ export class Searcher {
     let taxo = ranked.taxo;
     let facets = ranked.facets;
     let corrected_from: string | undefined;
+    let effectiveQ = q;
 
     // 5. conditional fallback
     // wrong-layout input rarely matches anything; only correct a zero-result query (avoids bogus corrections)
@@ -416,13 +441,29 @@ export class Searcher {
         taxo = r2.taxo;
         facets = r2.facets;
         used = alt;
+        effectiveQ = ex.layout_candidate;
         corrected_from = q;
       }
     }
-    let relaxed = false;
     if (ranked.merged.length < MIN_HITS && used.tokens.length > 1) {
-      // dropping tokens must never leave 1-2 letter fragments (`usb-c` -> `c` matches half the catalog)
-      const strong = used.tokens.filter((t) => t.length >= 3 || /\d/.test(t));
+      const joined = joinAdjacentDigits(used.tokens);
+      if (joined) {
+        const alt = analyze(joined, 'query');
+        const rJoin = await this.run(tenant, alt, { filterBy, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds }, ex, stage, 'digit_join');
+        if (rJoin.merged.length > ranked.merged.length) {
+          ranked = rJoin;
+          taxo = rJoin.taxo ?? taxo;
+          facets = rJoin.facets;
+          used = alt;
+        }
+      }
+    }
+    let relaxed = false;
+    const hasPureDigit = used.tokens.some((t) => /^\d+$/.test(t));
+    if (used.tokens.length > 1 && (hasPureDigit ? ranked.merged.length === 0 : ranked.merged.length < MIN_HITS)) {
+      // dropping tokens must never leave 1-2 letter fragments (`usb-c` -> `c`) or let bare numbers hijack word queries (`katsavidi 999 11` -> `11-...`)
+      const alphaWords = used.tokens.filter((t) => /\p{L}/u.test(t) && t.length >= 3);
+      const strong = alphaWords.length > 0 ? alphaWords : used.tokens.filter((t) => t.length >= 3 || /\d/.test(t));
       if (strong.length > 0) {
         const r3 = await this.run(tenant, analyze(strong.join(' '), 'query'), { filterBy, sortBy, sortKey: p.sort, taxonomies: false, facets: p.facets, depth, relaxed: true }, ex, stage, 'relaxed');
         if (r3.merged.length > ranked.merged.length) {
@@ -434,7 +475,8 @@ export class Searcher {
     }
 
     return finish({
-      found: ranked.merged.length,
+      q: effectiveQ,
+      found: Math.max(ranked.merged.length, ranked.maxFound),
       hits: slice(ranked.merged),
       ...(taxo && { categories: taxo.categories, brands: taxo.brands }),
       ...(facets && { facets }),
@@ -465,7 +507,6 @@ export class Searcher {
     const { results } = await this.execMultiSearch([req, ...taxo.map(strip)]);
     const r = results[0]!;
     if (r?.error) throw new SearchError(502, `Typesense browse: ${r.error}`);
-    if (r.error) throw new SearchError(502, `Typesense browse: ${r.error}`);
     o.stage('browse', t, { found: r.found });
     this.record(o.ex, 'browse', 1, req, r);
     const categories = taxo.length ? (results[1]?.hits ?? []).map((h) => h.document) : undefined;
@@ -524,11 +565,13 @@ export class Searcher {
 
     let bestFacetResult: SearchResult | undefined;
     let bestFound = -1;
+    let maxFound = 0;
     channels.forEach((c, i) => {
       const r = results[i];
       if (r?.error) throw new SearchError(502, `Typesense channel ${c.name}: ${r.error}`);
       if (r) {
         this.record(ex, `${label}:${c.name}`, c.weight, c.search, r);
+        if (!c.boostOnly && r.found > maxFound) maxFound = r.found;
         if (o.facets && !c.boostOnly && r.facet_counts && (r.found > bestFound || (r.found === bestFound && c.name === 'exact'))) {
           bestFound = r.found;
           bestFacetResult = r;
@@ -574,6 +617,6 @@ export class Searcher {
       taxoOut = { categories: pick('category'), brands: pick('brand') };
     }
     const facets = o.facets ? formatFacets(bestFacetResult?.facet_counts) : undefined;
-    return { merged, taxo: taxoOut, facets };
+    return { merged, maxFound, taxo: taxoOut, facets };
   }
 }

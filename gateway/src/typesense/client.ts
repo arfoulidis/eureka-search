@@ -2,6 +2,7 @@ export interface TypesenseConfig {
   url: string;
   apiKey: string;
   timeoutMs?: number;
+  bulkTimeoutMs?: number;
 }
 
 export class TypesenseError extends Error {
@@ -15,12 +16,18 @@ type Fetch = typeof fetch;
 export class Typesense {
   constructor(private cfg: TypesenseConfig, private fetchFn: Fetch = fetch) {}
 
-  private async raw(method: string, path: string, body?: BodyInit, contentType = 'application/json'): Promise<unknown> {
+  private async raw(
+    method: string,
+    path: string,
+    body?: BodyInit,
+    contentType = 'application/json',
+    timeoutMs?: number,
+  ): Promise<unknown> {
     const res = await this.fetchFn(this.cfg.url + path, {
       method,
       headers: { 'X-TYPESENSE-API-KEY': this.cfg.apiKey, 'Content-Type': contentType },
       body,
-      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 5000),
+      signal: AbortSignal.timeout(timeoutMs ?? this.cfg.timeoutMs ?? 5000),
     });
     const text = await res.text();
     let parsed: unknown = text;
@@ -33,8 +40,12 @@ export class Typesense {
     return parsed;
   }
 
-  private json(method: string, path: string, body?: unknown) {
-    return this.raw(method, path, body === undefined ? undefined : JSON.stringify(body));
+  private json(method: string, path: string, body?: unknown, timeoutMs?: number) {
+    return this.raw(method, path, body === undefined ? undefined : JSON.stringify(body), 'application/json', timeoutMs);
+  }
+
+  private get bulkTimeout(): number {
+    return this.cfg.bulkTimeoutMs ?? 60_000;
   }
 
   health() {
@@ -71,6 +82,7 @@ export class Typesense {
       `/collections/${encodeURIComponent(collection)}/documents/import?action=${action}`,
       docs.map((d) => JSON.stringify(d)).join('\n'),
       'text/plain',
+      this.bulkTimeout,
     )) as string | { success: boolean; error?: string };
     const lines = typeof res === 'string' ? res.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { success: boolean; error?: string }) : [res];
     const failed = lines.filter((l) => !l.success);
@@ -95,12 +107,20 @@ export class Typesense {
     const r = (await this.json(
       'DELETE',
       `/collections/${encodeURIComponent(collection)}/documents?filter_by=${encodeURIComponent(filter)}&batch_size=500`,
+      undefined,
+      this.bulkTimeout,
     )) as { num_deleted: number };
     return r.num_deleted;
   }
   /** All document ids in a collection (JSONL export, id field only). */
   async exportIds(collection: string): Promise<string[]> {
-    const res = await this.raw('GET', `/collections/${encodeURIComponent(collection)}/documents/export?include_fields=id`);
+    const res = await this.raw(
+      'GET',
+      `/collections/${encodeURIComponent(collection)}/documents/export?include_fields=id`,
+      undefined,
+      'application/json',
+      this.bulkTimeout,
+    );
     if (res === null) return [];
     // a single-line export parses as JSON object; multi-line stays a string
     if (typeof res === 'object') return [String((res as { id: string }).id)];
@@ -113,7 +133,7 @@ export class Typesense {
     return this.json('POST', '/multi_search', { searches }) as Promise<{ results: SearchResult[] }>;
   }
   snapshot(path: string) {
-    return this.json('POST', `/operations/snapshot?snapshot_path=${encodeURIComponent(path)}`);
+    return this.json('POST', `/operations/snapshot?snapshot_path=${encodeURIComponent(path)}`, undefined, this.bulkTimeout);
   }
 }
 

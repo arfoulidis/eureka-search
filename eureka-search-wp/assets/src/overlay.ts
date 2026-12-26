@@ -1,9 +1,10 @@
 import { debounce, SearchClient } from './client';
-import { el, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite, wireDialogLightDismiss } from './render';
+import { el, isSafeUrl, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite, wireDialogLightDismiss } from './render';
 import type { EurekaConfig, SearchResponse, TaxonomyHit } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
 
 const MOBILE_MQ = '(max-width: 767px)';
+const TRACK_IDLE_MS = 1000;
 
 export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
   const inputs = Array.from(document.querySelectorAll<HTMLInputElement>(cfg.selector));
@@ -14,6 +15,34 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
   let modalBody: HTMLElement | null = null;
   let modalVoiceCtrl: ReturnType<typeof createVoiceController> | null = null;
   let activeTriggerInput: HTMLInputElement | null = null;
+
+  // Delay overlay search telemetry until user pauses typing, clicks, or submits (avoids prefix spam).
+  let trackTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingTrack: { q: string; found: number } | null = null;
+  let lastTrackedQ = '';
+
+  const flushSearchTrack = () => {
+    if (trackTimer !== undefined) {
+      clearTimeout(trackTimer);
+      trackTimer = undefined;
+    }
+    if (!pendingTrack || cfg.analyticsEnabled === false) return;
+    const { q, found } = pendingTrack;
+    pendingTrack = null;
+    if (!q || q === lastTrackedQ) return;
+    lastTrackedQ = q;
+    client.trackEvent({ type: 'search', q, found });
+  };
+
+  const scheduleSearchTrack = (q: string, found: number) => {
+    if (trackTimer !== undefined) clearTimeout(trackTimer);
+    if (!q || cfg.analyticsEnabled === false) {
+      pendingTrack = null;
+      return;
+    }
+    pendingTrack = { q, found };
+    trackTimer = setTimeout(flushSearchTrack, TRACK_IDLE_MS);
+  };
 
   const searchUrlFor = (q: string) => {
     const u = new URL(cfg.searchUrl || '/', window.location.origin);
@@ -86,7 +115,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       for (const t of items) {
         const a = el(
           'a',
-          { class: 'es-tax-link', href: t.url },
+          { class: 'es-tax-link', href: isSafeUrl(t.url) ? t.url : '#' },
           el('span', null, t.display_name),
           el('span', { class: 'es-count' }, String(t.product_count)),
         );
@@ -108,6 +137,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       hits.forEach((h, idx) => {
         const card = renderProductCard(h, res.q || query, cfg, true);
         card.addEventListener('click', () => {
+          flushSearchTrack();
           if (cfg.analyticsEnabled !== false && query) {
             client.trackEvent({ type: 'click', q: res.q || query, product_id: h.id, position: idx + 1 });
           }
@@ -191,9 +221,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       const trimmed = q.trim();
       try {
         const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true });
-        if (trimmed && cfg.analyticsEnabled !== false) {
-          client.trackEvent({ type: 'search', q: res.q || trimmed, found: res.found });
-        }
+        scheduleSearchTrack(trimmed ? (res.q || trimmed) : '', res.found);
         renderPanelContent(body, trimmed, res, (picked) => {
           input.value = picked;
           runModalSearch(picked);
@@ -208,6 +236,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
 
     input.addEventListener('input', () => runModalSearch(input.value));
     form.addEventListener('submit', () => {
+      flushSearchTrack();
       if (activeTriggerInput) activeTriggerInput.value = input.value;
     });
 
@@ -352,9 +381,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
         const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true });
         gatewayFailed = false;
         activeIdx = -1;
-        if (trimmed && cfg.analyticsEnabled !== false) {
-          client.trackEvent({ type: 'search', q: res.q || trimmed, found: res.found });
-        }
+        scheduleSearchTrack(trimmed ? (res.q || trimmed) : '', res.found);
         renderPanelContent(
           panel,
           trimmed,
@@ -419,6 +446,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
 
     if (form) {
       form.addEventListener('submit', () => {
+        flushSearchTrack();
         if (gatewayFailed && !form.querySelector('input[name="eureka_fallback"]')) {
           form.appendChild(el('input', { type: 'hidden', name: 'eureka_fallback', value: '1' }));
         }

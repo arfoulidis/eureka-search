@@ -33,12 +33,15 @@ services:
       TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
       TENANTS_FILE: /config/tenants.json
       DB_PATH: /data/eureka.db
+      DB_BACKUP_DIR: /backups/sqlite
+      TYPESENSE_SNAPSHOT_DIR: /snapshots
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
       SENSITIVE_QUERY_DENYLIST: ${SENSITIVE_QUERY_DENYLIST:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - ./gateway/tenants.json:/config/tenants.json:ro
       - gateway-data:/data
+      - ./backups:/backups
 
   nginx:
     image: nginx:1.27-alpine

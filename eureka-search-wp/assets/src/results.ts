@@ -5,6 +5,7 @@ import type { EurekaConfig, FacetGroup, FilterState, SearchResponse, SortKey } f
 import { createVoiceController, isVoiceSupported } from './voice';
 
 const PER_PAGE = 24;
+const MAX_QUERY_DEPTH = 250;
 
 export function initResults(cfg: EurekaConfig, client: SearchClient): void {
   const mount = document.querySelector<HTMLElement>(cfg.resultsMount || '#eureka-search-results');
@@ -12,6 +13,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
 
   let state: FilterState = parseUrlState(window.location.search, mount.dataset.query ?? '');
   let hasLoadedOnce = false;
+  let shellMounted = false;
 
   const fallbackRedirect = () => {
     const u = new URL(window.location.href);
@@ -50,12 +52,12 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     if (showInStock || showOnSale) {
       const box = el('div', { class: 'es-facet-group' });
       if (showInStock) {
-        const cb = el('input', { type: 'checkbox', checked: state.inStock });
+        const cb = el('input', { type: 'checkbox', checked: state.inStock, 'data-facet-id': 'in_stock' });
         cb.addEventListener('change', () => updateState({ inStock: cb.checked, page: 1 }));
         box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.inStock), inStockCnt !== undefined ? el('span', { class: 'es-count' }, String(inStockCnt)) : null));
       }
       if (showOnSale) {
-        const cb = el('input', { type: 'checkbox', checked: state.onSale });
+        const cb = el('input', { type: 'checkbox', checked: state.onSale, 'data-facet-id': 'on_sale' });
         cb.addEventListener('change', () => updateState({ onSale: cb.checked, page: 1 }));
         box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.onSale), onSaleCnt !== undefined ? el('span', { class: 'es-count' }, String(onSaleCnt)) : null));
       }
@@ -103,7 +105,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
             ? state.brands.includes(c.value)
             : Boolean(attrKey && state.attributes[attrKey]?.includes(c.value));
 
-        const cb = el('input', { type: 'checkbox', checked: selected });
+        const cb = el('input', { type: 'checkbox', checked: selected, 'data-facet-id': `${fg.field}:${c.value}` });
         cb.addEventListener('change', () => {
           if (fg.field === 'facet_categories') {
             updateState({ categories: toggleArr(state.categories, c.value), page: 1 });
@@ -159,88 +161,122 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     return el('div', { class: 'es-chips' }, ...chips);
   };
 
-  const renderView = (res: SearchResponse) => {
-    const facets = res.facets ?? [];
-    const drawerTitleId = 'es-drawer-title';
-    const drawer = el('dialog', { class: 'es-drawer', closedby: 'any', 'aria-labelledby': drawerTitleId },
-      el('div', { class: 'es-drawer-head' },
-        el('h2', { id: drawerTitleId }, cfg.i18n.filters),
-        el('button', { type: 'button', class: 'es-icon-btn', 'aria-label': cfg.i18n.close }, svgIcon(CLOSE_PATH)),
-      ),
-      el('div', { class: 'es-drawer-body' }, ...buildFacetSections(facets)),
-    );
-    drawer.querySelector('.es-icon-btn')?.addEventListener('click', () => drawer.close());
-    wireDialogLightDismiss(drawer);
+  // Persistent shell elements (never recreated on filter/sort/page changes so drawer stays open and focus is preserved)
+  const drawerTitleId = 'es-drawer-title';
+  const drawerBody = el('div', { class: 'es-drawer-body' });
+  const drawer = el('dialog', { class: 'es-drawer', closedby: 'any', 'aria-labelledby': drawerTitleId },
+    el('div', { class: 'es-drawer-head' },
+      el('h2', { id: drawerTitleId }, cfg.i18n.filters),
+      el('button', { type: 'button', class: 'es-icon-btn', 'aria-label': cfg.i18n.close }, svgIcon(CLOSE_PATH)),
+    ),
+    drawerBody,
+  );
+  drawer.querySelector('.es-icon-btn')?.addEventListener('click', () => drawer.close());
+  wireDialogLightDismiss(drawer);
 
-    // Search bar (unified field: input + clear + optional voice + submit)
-    const searchId = 'es-results-q';
-    const input = el('input', { id: searchId, type: 'search', class: 'es-results-input', value: state.q, placeholder: cfg.i18n.searchPlaceholder });
-    const clearBtn = el('button', { type: 'button', class: 'es-icon-btn es-clear-btn', 'aria-label': cfg.i18n.clear, hidden: !state.q }, svgIcon(CLOSE_PATH));
-    clearBtn.addEventListener('click', () => {
-      input.value = '';
-      clearBtn.hidden = true;
-      input.focus();
-      if (state.q) updateState({ q: '', page: 1 });
-    });
-    input.addEventListener('input', () => {
-      clearBtn.hidden = !input.value;
-    });
-    const submitBtn = el('button', { type: 'submit', class: 'es-icon-btn es-submit-btn', 'aria-label': cfg.i18n.searchLabel }, svgIcon(SEARCH_PATH));
-    const searchForm = el('form', { class: 'es-results-form' },
-      el('label', { for: searchId, class: 'es-sr-only' }, cfg.i18n.searchLabel),
-      input,
-      clearBtn,
-      submitBtn,
+  const searchId = 'es-results-q';
+  const input = el('input', { id: searchId, type: 'search', class: 'es-results-input', value: state.q, placeholder: cfg.i18n.searchPlaceholder });
+  const clearBtn = el('button', { type: 'button', class: 'es-icon-btn es-clear-btn', 'aria-label': cfg.i18n.clear, hidden: !state.q }, svgIcon(CLOSE_PATH));
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    clearBtn.hidden = true;
+    input.focus();
+    if (state.q) updateState({ q: '', page: 1 });
+  });
+  input.addEventListener('input', () => {
+    clearBtn.hidden = !input.value;
+  });
+  const submitBtn = el('button', { type: 'submit', class: 'es-icon-btn es-submit-btn', 'aria-label': cfg.i18n.searchLabel }, svgIcon(SEARCH_PATH));
+  const searchForm = el('form', { class: 'es-results-form' },
+    el('label', { for: searchId, class: 'es-sr-only' }, cfg.i18n.searchLabel),
+    input,
+    clearBtn,
+    submitBtn,
+  );
+  if (isVoiceSupported()) {
+    const mic = el('button', { type: 'button', class: 'es-icon-btn es-mic-btn', 'aria-label': cfg.i18n.voiceStart, 'aria-pressed': 'false' }, svgIcon(MIC_PATH));
+    const voice = createVoiceController(
+      (text, isFinal) => {
+        input.value = text;
+        clearBtn.hidden = !text;
+        if (isFinal && text) updateState({ q: text, page: 1 });
+      },
+      (active) => {
+        mic.setAttribute('aria-pressed', active ? 'true' : 'false');
+        mic.classList.toggle('is-listening', active);
+      },
+      cfg.locale.replace('_', '-') || 'el-GR',
     );
-    if (isVoiceSupported()) {
-      const mic = el('button', { type: 'button', class: 'es-icon-btn es-mic-btn', 'aria-label': cfg.i18n.voiceStart, 'aria-pressed': 'false' }, svgIcon(MIC_PATH));
-      const voice = createVoiceController(
-        (text, isFinal) => {
-          input.value = text;
-          clearBtn.hidden = !text;
-          if (isFinal && text) updateState({ q: text, page: 1 });
-        },
-        (active) => {
-          mic.setAttribute('aria-pressed', active ? 'true' : 'false');
-          mic.classList.toggle('is-listening', active);
-        },
-        cfg.locale.replace('_', '-') || 'el-GR',
+    mic.addEventListener('click', () => voice.toggle());
+    searchForm.insertBefore(mic, submitBtn);
+  }
+  searchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    updateState({ q: input.value.trim(), page: 1 });
+  });
+
+  const sortSelect = el('select', { class: 'es-sort', 'aria-label': cfg.i18n.sortLabel },
+    el('option', { value: 'relevance' }, cfg.i18n.sortRelevance),
+    el('option', { value: 'price_asc' }, cfg.i18n.sortPriceAsc),
+    el('option', { value: 'price_desc' }, cfg.i18n.sortPriceDesc),
+    el('option', { value: 'newest' }, cfg.i18n.sortNewest),
+  );
+  sortSelect.addEventListener('change', () => updateState({ sort: sortSelect.value as SortKey, page: 1 }));
+
+  const filterBtn = el('button', { type: 'button', class: 'es-btn-sec es-filters-btn' }, cfg.i18n.filters);
+  filterBtn.addEventListener('click', () => drawer.showModal());
+
+  const countEl = el('p', { class: 'es-results-count' });
+  const toolbar = el('div', { class: 'es-toolbar' },
+    searchForm,
+    el('div', { class: 'es-toolbar-meta' }, countEl, filterBtn, sortSelect),
+  );
+
+  const chipsHost = el('div', { class: 'es-chips-host' });
+  const aside = el('aside', { class: 'es-facets' });
+  const mainCol = el('div', { class: 'es-results-main' });
+  const layout = el('div', { class: 'es-results-layout' }, aside, mainCol);
+
+  const ensureShell = () => {
+    if (shellMounted) return;
+    shellMounted = true;
+    mount.replaceChildren(toolbar, chipsHost, layout, drawer);
+  };
+
+  const replaceFacetsPreservingFocus = (container: HTMLElement, facets: FacetGroup[]) => {
+    const active = document.activeElement;
+    const focusedKey = active instanceof HTMLElement && container.contains(active) ? active.getAttribute('data-facet-id') : null;
+    container.replaceChildren(...buildFacetSections(facets));
+    if (focusedKey) {
+      const next = Array.from(container.querySelectorAll<HTMLElement>('[data-facet-id]')).find(
+        (n) => n.getAttribute('data-facet-id') === focusedKey,
       );
-      mic.addEventListener('click', () => voice.toggle());
-      searchForm.insertBefore(mic, submitBtn);
+      next?.focus();
     }
-    searchForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      updateState({ q: input.value.trim(), page: 1 });
-    });
+  };
 
-    // Sort + mobile filter button
-    const sortSelect = el('select', { class: 'es-sort', 'aria-label': cfg.i18n.sortLabel },
-      el('option', { value: 'relevance', selected: state.sort === 'relevance' }, cfg.i18n.sortRelevance),
-      el('option', { value: 'price_asc', selected: state.sort === 'price_asc' }, cfg.i18n.sortPriceAsc),
-      el('option', { value: 'price_desc', selected: state.sort === 'price_desc' }, cfg.i18n.sortPriceDesc),
-      el('option', { value: 'newest', selected: state.sort === 'newest' }, cfg.i18n.sortNewest),
-    );
-    sortSelect.addEventListener('change', () => updateState({ sort: sortSelect.value as SortKey, page: 1 }));
+  const renderView = (res: SearchResponse) => {
+    ensureShell();
+    const facets = res.facets ?? [];
 
-    const filterBtn = el('button', { type: 'button', class: 'es-btn-sec es-filters-btn' }, cfg.i18n.filters);
-    filterBtn.addEventListener('click', () => drawer.showModal());
+    if (document.activeElement !== input) {
+      input.value = state.q;
+      clearBtn.hidden = !state.q;
+    }
+    sortSelect.value = state.sort;
 
     const countText = cfg.i18n.resultsCount.replace('%d', String(res.found));
-    const toolbar = el('div', { class: 'es-toolbar' },
-      searchForm,
-      el('div', { class: 'es-toolbar-meta' },
-        el('p', { class: 'es-results-count' }, countText),
-        filterBtn,
-        sortSelect,
-      ),
-    );
+    countEl.textContent = countText;
 
-    const aside = el('aside', { class: 'es-facets' }, ...buildFacetSections(facets));
-    const mainCol = el('div', { class: 'es-results-main' });
+    const chips = renderChips();
+    chipsHost.replaceChildren(...(chips ? [chips] : []));
 
+    replaceFacetsPreservingFocus(aside, facets);
+    replaceFacetsPreservingFocus(drawerBody, facets);
+
+    const mainChildren: HTMLElement[] = [];
     const banner = renderBanner(res, cfg);
-    if (banner) mainCol.appendChild(banner);
+    if (banner) mainChildren.push(banner);
 
     if (res.hits.length) {
       const grid = el('div', { class: 'es-grid' });
@@ -253,12 +289,13 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
         });
         grid.appendChild(card);
       });
-      mainCol.appendChild(grid);
+      mainChildren.push(grid);
     } else if (!res.redirect) {
-      mainCol.appendChild(el('p', { class: 'es-empty' }, cfg.i18n.noResults));
+      mainChildren.push(el('p', { class: 'es-empty' }, cfg.i18n.noResults));
     }
 
-    const totalPages = Math.ceil(res.found / PER_PAGE);
+    const rawPages = Math.ceil(res.found / PER_PAGE);
+    const totalPages = state.q.trim() ? Math.min(rawPages, Math.floor(MAX_QUERY_DEPTH / PER_PAGE)) : rawPages;
     if (totalPages > 1) {
       const nav = el('nav', { class: 'es-pagination', 'aria-label': 'Pagination' });
       if (state.page > 1) {
@@ -278,13 +315,26 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
         next.addEventListener('click', () => updateState({ page: state.page + 1 }));
         nav.appendChild(next);
       }
-      mainCol.appendChild(nav);
+      mainChildren.push(nav);
     }
 
-    const layout = el('div', { class: 'es-results-layout' }, aside, mainCol);
-    const chips = renderChips();
-    mount.replaceChildren(toolbar, ...(chips ? [chips] : []), layout, drawer);
+    mainCol.replaceChildren(...mainChildren);
     announcePolite(countText);
+  };
+
+  const renderErrorBanner = () => {
+    ensureShell();
+    const existing = mainCol.querySelector('.es-banner-error');
+    existing?.remove();
+    const retryBtn = el('button', { type: 'button', class: 'es-btn-sec' }, cfg.i18n.retry || 'Retry');
+    retryBtn.addEventListener('click', () => void load());
+    const banner = el(
+      'div',
+      { class: 'es-banner es-banner-error', role: 'alert' },
+      el('span', null, cfg.i18n.searchError || 'Temporary search error.'),
+      retryBtn,
+    );
+    mainCol.prepend(banner);
   };
 
   const load = async () => {
@@ -305,7 +355,11 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
       renderView(res);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError' || err === 'superseded') return;
-      if (!hasLoadedOnce) fallbackRedirect();
+      if (!hasLoadedOnce) {
+        fallbackRedirect();
+      } else {
+        renderErrorBanner();
+      }
     }
   };
 

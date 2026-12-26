@@ -37,42 +37,76 @@ final class DirtyQueue
             $stats['stopped'] = 'paused';
             return $stats;
         }
-        $batchSize ??= \EurekaSearch\Config::batchSize();
-        $t0 = microtime(true);
-        $skip = [];
-        do {
-            $since = QueueStore::now();
-            $rows = $this->store->take($batchSize, $skip);
-            if (!$rows) {
-                break;
-            }
-            $r = $this->process($rows, $since);
-            $stats['batches']++;
-            foreach (['upserted', 'deleted', 'failed', 'dropped'] as $k) {
-                $stats[$k] += $r[$k];
-            }
-            if ($r['retry']) {
-                array_push($skip, ...$r['retry']);
-            }
-            if ($r['outage']) {
-                $stats['stopped'] = 'gateway: ' . $r['outage'];
-                break;
-            }
-        } while (microtime(true) - $t0 < $budgetSeconds);
+        $lock = $this->acquireDrainLock();
+        if ($lock === false) {
+            $stats['stopped'] = 'locked';
+            return $stats;
+        }
+        try {
+            $batchSize ??= \EurekaSearch\Config::batchSize();
+            $t0 = microtime(true);
+            $skip = [];
+            do {
+                $since = QueueStore::now();
+                $rows = $this->store->take($batchSize, $skip);
+                if (!$rows) {
+                    break;
+                }
+                $r = $this->process($rows, $since);
+                $stats['batches']++;
+                foreach (['upserted', 'deleted', 'failed', 'dropped'] as $k) {
+                    $stats[$k] += $r[$k];
+                }
+                if ($r['retry']) {
+                    array_push($skip, ...$r['retry']);
+                }
+                if ($r['outage']) {
+                    $stats['stopped'] = 'gateway: ' . $r['outage'];
+                    break;
+                }
+            } while (microtime(true) - $t0 < $budgetSeconds);
 
-        if (!$stats['stopped'] && get_option(State::TAX_DIRTY)) {
-            try {
-                (new TaxonomySync($this->gateway))->push();
-            } catch (GatewayException $e) {
-                State::error('taxonomy sync: ' . $e->getMessage());
+            if (!$stats['stopped'] && get_option(State::TAX_DIRTY)) {
+                try {
+                    (new TaxonomySync($this->gateway))->push();
+                } catch (GatewayException $e) {
+                    State::error('taxonomy sync: ' . $e->getMessage());
+                }
+            }
+            $stats['remaining'] = $this->store->count();
+            $stats['ms'] = (int) ((microtime(true) - $t0) * 1000);
+            if ($stats['batches'] || $stats['stopped']) {
+                State::record('last_drain', $stats);
+            }
+            return $stats;
+        } finally {
+            if (is_string($lock)) {
+                $this->releaseDrainLock($lock);
             }
         }
-        $stats['remaining'] = $this->store->count();
-        $stats['ms'] = (int) ((microtime(true) - $t0) * 1000);
-        if ($stats['batches'] || $stats['stopped']) {
-            State::record('last_drain', $stats);
+    }
+
+    /** Non-blocking MySQL advisory lock preventing concurrent DRAIN + DRAIN_NOW workers. */
+    private function acquireDrainLock(): string|false|null
+    {
+        global $wpdb;
+        if (!isset($wpdb)) {
+            return null;
         }
-        return $stats;
+        $name = 'eureka_drain_' . md5((string) $wpdb->prefix);
+        $got = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $name));
+        if ($got === null) {
+            return null;
+        }
+        return (int) $got === 1 ? $name : false;
+    }
+
+    private function releaseDrainLock(string $name): void
+    {
+        global $wpdb;
+        if (isset($wpdb)) {
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
+        }
     }
 
     /**

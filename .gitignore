@@ -4,3 +4,5 @@ backups/
 .dev/
 gateway/node_modules/
 eureka-search-wp/node_modules/
+AGENTS.md
+.DS_Store

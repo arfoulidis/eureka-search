@@ -45,6 +45,22 @@ export const MIC_PATH = 'M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3zM19
 export const CLOSE_PATH = 'M18 6 6 18M6 6l12 12';
 export const SEARCH_PATH = 'M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.35-4.35';
 
+/** Allow only relative paths (`/foo`) or http(s) URLs; block javascript:, data:, protocol-relative //. */
+export function isSafeUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed || /[\r\n\t\0]/.test(trimmed)) return false;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConfig, compact = false): HTMLAnchorElement {
   const img = hit.image_url
     ? el('img', { src: hit.image_url, alt: hit.display_title, loading: 'lazy', decoding: 'async' })
@@ -81,11 +97,12 @@ export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConf
     stock,
   );
 
-  return el('a', { class: compact ? 'es-card es-card-compact' : 'es-card', href: hit.url }, media, body);
+  return el('a', { class: compact ? 'es-card es-card-compact' : 'es-card', href: isSafeUrl(hit.url) ? hit.url : '#' }, media, body);
 }
 
 export function renderBanner(res: SearchResponse, cfg: EurekaConfig): HTMLElement | null {
   if (res.redirect) {
+    if (!isSafeUrl(res.redirect.url)) return null;
     return el(
       'div',
       { class: 'es-banner es-banner-redirect' },

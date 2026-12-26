@@ -73,6 +73,8 @@ final class AssetLoader
             'next' => 'Επόμενη',
             'loading' => 'Αναζήτηση…',
             'redirectCta' => 'Μετάβαση',
+            'searchError' => 'Προσωρινό σφάλμα αναζήτησης.',
+            'retry' => 'Δοκιμή ξανά',
         ] : [
             'searchPlaceholder' => 'Search products, SKU or barcode…',
             'searchLabel' => 'Search products',
@@ -107,6 +109,8 @@ final class AssetLoader
             'next' => 'Next',
             'loading' => 'Searching…',
             'redirectCta' => 'Go',
+            'searchError' => 'Temporary search error.',
+            'retry' => 'Retry',
         ];
 
         $symbol = function_exists('get_woocommerce_currency_symbol')

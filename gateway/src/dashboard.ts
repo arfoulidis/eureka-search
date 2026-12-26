@@ -321,7 +321,25 @@ pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;overflow:aut
         err('Purged ' + res.deleted + ' expired raw search events (daily aggregates preserved).');
       } catch (ex) { err(ex.message); }
     });
-    $('p-health').replaceChildren(exForm, el('div', { class: 'card' }, el('h3', { style: 'margin-top:0' }, 'GDPR Retention'), purgeBtn));
+    const reloadBtn = el('button', { type: 'button' }, 'Reload tenants.json');
+    reloadBtn.addEventListener('click', async () => {
+      try {
+        const res = await api('/v1/admin/reload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        err('Reloaded ' + res.count + ' active tenant(s).' + (res.added.length ? ' Added: ' + res.added.join(', ') : ''));
+        await loadAll();
+      } catch (ex) { err(ex.message); }
+    });
+    const backupBtn = el('button', { type: 'button' }, 'Run Snapshot & DB Backup');
+    backupBtn.addEventListener('click', async () => {
+      try {
+        const res = await api('/v1/admin/backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        err('Backup complete: ' + res.snapshot + (res.dbBackup ? ' + ' + res.dbBackup : ''));
+      } catch (ex) { err(ex.message); }
+    });
+    $('p-health').replaceChildren(
+      exForm,
+      el('div', { class: 'card' }, el('h3', { style: 'margin-top:0' }, 'Operations & GDPR Retention'), el('div', { class: 'bar' }, reloadBtn, backupBtn, purgeBtn)),
+    );
   };
 
   const loadAll = async () => {
