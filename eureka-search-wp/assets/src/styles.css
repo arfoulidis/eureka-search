@@ -338,7 +338,18 @@ dialog.es-modal[open] {
   background: var(--es-bg);
 }
 .es-modal-form { flex: 1; display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
-.es-modal-input { flex: 1; min-inline-size: 0; padding: 8px 10px; border: 1px solid var(--es-border); border-radius: 6px; font-size: 16px; }
+.es-modal-form input.es-modal-input[type="search"] {
+  flex: 1;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--es-border);
+  border-radius: var(--es-radius);
+  background-color: var(--es-bg);
+  color: var(--es-text);
+  font-size: 16px;
+}
 .es-modal-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 
 /* Results page */
@@ -383,9 +394,11 @@ dialog.es-modal[open] {
   border-color: var(--es-primary);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--es-primary) 16%, transparent);
 }
-input.es-results-input {
+.eureka-results-shell .es-results-form input.es-results-input[type="search"] {
   flex: 1;
   min-inline-size: 0;
+  width: auto;
+  height: 100%;
   block-size: 100%;
   min-height: 0;
   margin: 0;
@@ -393,12 +406,14 @@ input.es-results-input {
   border: 0;
   border-radius: 0;
   background: transparent;
+  background-color: transparent;
   box-shadow: none;
+  box-sizing: border-box;
   color: var(--es-text);
   font-size: 15px;
   outline: none;
 }
-input.es-results-input:focus {
+.eureka-results-shell .es-results-form input.es-results-input[type="search"]:focus {
   border: 0;
   box-shadow: none;
   outline: none;
@@ -474,7 +489,24 @@ button.es-chip-clear { background: transparent; background-color: transparent; c
 .es-check { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 1.35; cursor: pointer; }
 .es-check .es-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .es-price-row { display: flex; align-items: center; gap: 6px; }
-input.es-price-in { flex: 1 1 0; inline-size: 0; min-inline-size: 0; block-size: 36px; min-height: 36px; margin: 0; padding: 4px 8px; border: 1px solid var(--es-border); border-radius: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.eureka-results-shell .es-price-row input.es-price-in[type="number"] {
+  flex: 1 1 0;
+  inline-size: 0;
+  width: 0;
+  min-inline-size: 0;
+  height: 36px;
+  block-size: 36px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--es-border);
+  border-radius: 6px;
+  background-color: var(--es-bg);
+  color: var(--es-text);
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
 .es-price-row button.es-btn-sec { flex: 0 0 auto; block-size: 36px; padding: 0 10px; }
 .es-price-range { inline-size: 100%; margin: 4px 0 0; cursor: pointer; }
 

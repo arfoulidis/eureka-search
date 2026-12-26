@@ -43,19 +43,21 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
 
     const inStockFacet = facets.find((f) => f.field === 'in_stock');
     const onSaleFacet = facets.find((f) => f.field === 'on_sale');
-    if (inStockFacet || onSaleFacet) {
+    const inStockCnt = inStockFacet?.counts.find((c) => c.value === 'true')?.count;
+    const onSaleCnt = onSaleFacet?.counts.find((c) => c.value === 'true')?.count;
+    const showInStock = Boolean(inStockFacet && (state.inStock || (inStockCnt ?? 0) > 0));
+    const showOnSale = Boolean(onSaleFacet && (state.onSale || (onSaleCnt ?? 0) > 0));
+    if (showInStock || showOnSale) {
       const box = el('div', { class: 'es-facet-group' });
-      if (inStockFacet) {
-        const cnt = inStockFacet.counts.find((c) => c.value === 'true')?.count;
+      if (showInStock) {
         const cb = el('input', { type: 'checkbox', checked: state.inStock });
         cb.addEventListener('change', () => updateState({ inStock: cb.checked, page: 1 }));
-        box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.inStock), cnt !== undefined ? el('span', { class: 'es-count' }, String(cnt)) : null));
+        box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.inStock), inStockCnt !== undefined ? el('span', { class: 'es-count' }, String(inStockCnt)) : null));
       }
-      if (onSaleFacet) {
-        const cnt = onSaleFacet.counts.find((c) => c.value === 'true')?.count;
+      if (showOnSale) {
         const cb = el('input', { type: 'checkbox', checked: state.onSale });
         cb.addEventListener('change', () => updateState({ onSale: cb.checked, page: 1 }));
-        box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.onSale), cnt !== undefined ? el('span', { class: 'es-count' }, String(cnt)) : null));
+        box.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, cfg.i18n.onSale), onSaleCnt !== undefined ? el('span', { class: 'es-count' }, String(onSaleCnt)) : null));
       }
       sections.push(box);
     }
