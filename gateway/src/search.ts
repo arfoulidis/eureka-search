@@ -130,6 +130,23 @@ export function joinAdjacentDigits(tokens: string[]): string | null {
   return changed ? out.join(' ') : null;
 }
 
+/** Candidate queries joining one adjacent pair of same-script alpha tokens (e.g. `katsav idi` -> `katsavidi`). */
+export function joinAdjacentWords(tokens: string[]): string[] {
+  if (tokens.length < 2 || tokens.length > 5) return [];
+  const script = (t: string): 'gr' | 'lat' | null =>
+    /^\p{Script=Greek}+$/u.test(t) ? 'gr' : /^[a-z]+$/.test(t) ? 'lat' : null;
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length - 1 && out.length < 2; i++) {
+    const a = tokens[i]!;
+    const b = tokens[i + 1]!;
+    const sa = script(a);
+    if (!sa || sa !== script(b) || a.length + b.length > 24) continue;
+    const merged = [...tokens.slice(0, i), a + b, ...tokens.slice(i + 2)].join(' ');
+    if (!out.includes(merged)) out.push(merged);
+  }
+  return out;
+}
+
 const FILTER_FIELDS = new Set([
   'facet_categories', 'facet_brand', 'brand_folded', 'categories_folded', 'price', 'on_sale', 'in_stock',
   'stock_status', 'regular_price', 'variants', 'facet_attributes', 'lang', 'rating',
@@ -535,6 +552,21 @@ export class Searcher {
           taxo = rJoin.taxo ?? taxo;
           facets = rJoin.facets;
           used = alt;
+        }
+      }
+    }
+    if (ranked.merged.length === 0 && used.tokens.length > 1) {
+      for (const joined of joinAdjacentWords(used.tokens)) {
+        const alt = analyze(joined, 'query');
+        const rWord = await this.run(tenant, alt, { filterBy, lang, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds, boosts, hiddenSet }, ex, stage, 'word_join');
+        if (rWord.merged.length > ranked.merged.length) {
+          ranked = rWord;
+          taxo = rWord.taxo ?? taxo;
+          facets = rWord.facets;
+          used = alt;
+          effectiveQ = joined;
+          corrected_from = corrected_from ?? q;
+          break;
         }
       }
     }

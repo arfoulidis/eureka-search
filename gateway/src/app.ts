@@ -1,3 +1,5 @@
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { registerAdminRoutes } from './admin.js';
 import type { AnalyticsStore, EventType } from './analytics.js';
@@ -26,6 +28,7 @@ export interface AppDeps {
   adminPerMinutePerIp?: number;
   reloadTenants?: () => Promise<{ count: number; added: string[] }>;
   runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null; prunedSnapshots?: number; prunedDbs?: number; offboxSynced?: boolean }>;
+  pluginDir?: string;
 }
 
 function resolveTrustProxy(v?: boolean | string | string[]): boolean | string | string[] {
@@ -91,6 +94,26 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     } catch {
       return reply.code(503).send({ ok: false });
     }
+  });
+
+  // Self-hosted WordPress plugin update manifest & zip (strictly allowlisted filenames)
+  const pluginDir = deps.pluginDir ?? process.env.PLUGIN_DIR ?? '';
+  app.get('/plugin/manifest.json', async (_req, reply) => {
+    const file = pluginDir ? join(pluginDir, 'manifest.json') : '';
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'not found' });
+    return reply
+      .header('Content-Type', 'application/json; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=300')
+      .send(readFileSync(file));
+  });
+  app.get('/plugin/eureka-search-wp.zip', async (_req, reply) => {
+    const file = pluginDir ? join(pluginDir, 'eureka-search-wp.zip') : '';
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'not found' });
+    return reply
+      .header('Content-Type', 'application/zip')
+      .header('Content-Disposition', 'attachment; filename="eureka-search-wp.zip"')
+      .header('Cache-Control', 'public, max-age=300')
+      .send(readFileSync(file));
   });
 
   // CORS preflight for the public search endpoint (GET with no custom headers needs none; kept for robustness)

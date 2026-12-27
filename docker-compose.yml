@@ -38,11 +38,13 @@ services:
       TYPESENSE_SNAPSHOT_LOCAL_DIR: /backups
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
       BACKUP_SYNC_CMD: ${BACKUP_SYNC_CMD:-}
+      PLUGIN_DIR: /plugin
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
       SENSITIVE_QUERY_DENYLIST: ${SENSITIVE_QUERY_DENYLIST:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - ./gateway/tenants.json:/config/tenants.json:ro
+      - ./plugin:/plugin:ro
       - gateway-data:/data
       - ./backups:/backups
 

@@ -153,6 +153,18 @@ describe('Searcher', () => {
     expect(out.response.hits.map((h) => h.id)).toEqual(['force_88411']);
     expect(out.response.relaxed).toBeUndefined();
   });
+  it('joins accidentally split words (katsav idi -> katsavidi) before relaxing to bogus fragments', async () => {
+    const f = fake((s) => {
+      if (String(s.q) === 'katsavidi' || String(s.q) === 'katsavid') return res('screw_1', 'screw_2', 'screw_3');
+      if (s.drop_tokens_threshold === 1) return res('indian_head');
+      return res();
+    });
+    const out = await new Searcher(f.ts).search('t', { q: 'katsav idi' });
+    expect(out.response.hits.map((h) => h.id)).toEqual(['screw_1', 'screw_2', 'screw_3']);
+    expect(out.response.q).toBe('katsavidi');
+    expect(out.response.corrected_from).toBe('katsav idi');
+    expect(out.response.relaxed).toBeUndefined();
+  });
   it('relaxed pass drops bare numbers when alphabetic words exist so numbers cannot hijack results', async () => {
     const f = fake((s) => (s.drop_tokens_threshold === 1 && String(s.q) === 'katsavidi' ? res('screw_1', 'screw_2') : res()));
     const out = await new Searcher(f.ts).search('t', { q: 'katsavidi 999 11' });
@@ -489,5 +501,25 @@ describe('facets & browse empty-focus', () => {
     });
     await expect(ts404.patchDoc('c', '1', {})).rejects.toBeInstanceOf(TypesenseError);
     expect(m).toBe(1);
+  });
+
+  it('serves self-hosted plugin manifest and zip from pluginDir', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'eureka-plg-'));
+    try {
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ version: '0.2.1', package: 'https://app.eureka-search.top/plugin/eureka-search-wp.zip' }));
+      writeFileSync(join(dir, 'eureka-search-wp.zip'), 'PK-fake-zip');
+      const app = buildApp({ ts: fake(() => res()).ts as unknown as Typesense, tenants: new TenantRegistry([]), pluginDir: dir });
+      const m = await app.inject('/plugin/manifest.json');
+      expect(m.statusCode).toBe(200);
+      expect(m.json().version).toBe('0.2.1');
+      const z = await app.inject('/plugin/eureka-search-wp.zip');
+      expect(z.statusCode).toBe(200);
+      expect(z.headers['content-type']).toBe('application/zip');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

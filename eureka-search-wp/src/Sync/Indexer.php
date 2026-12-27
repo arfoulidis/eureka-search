@@ -176,10 +176,10 @@ final class Indexer
     }
 
     /**
-     * One chunk of a background Action Scheduler reindex (avoids PHP/AS timeouts on large catalogs).
-     * Self-chains via Plugin::REINDEX until all products are indexed, then swaps the alias atomically.
+     * Background Action Scheduler reindex (runs multiple chunks within a 15s budget per tick,
+     * then self-chains with unique cursor args until all products are indexed and swaps the alias).
      */
-    public function reindexStep(int $batch = 200): array
+    public function reindexStep(int $batch = 200, float $budgetSeconds = 15.0): array
     {
         $batch = max(1, $batch);
         $state = get_option(State::REINDEX_STATE, null);
@@ -204,19 +204,28 @@ final class Indexer
         }
 
         $collection = (string) $state['collection'];
+        $tickStart = microtime(true);
         try {
-            $chunk = $this->indexableIdsAfter((int) $state['last_id'], $batch);
-            if ($chunk) {
-                $r = $this->indexChunk($chunk, $collection);
-                $state['indexed'] += $r['indexed'];
-                $state['skipped'] += $r['skipped'];
-                $state['last_id'] = (int) end($chunk);
-            }
+            $hasMore = false;
+            do {
+                $chunk = $this->indexableIdsAfter((int) $state['last_id'], $batch);
+                if ($chunk) {
+                    $r = $this->indexChunk($chunk, $collection);
+                    $state['indexed'] += $r['indexed'];
+                    $state['skipped'] += $r['skipped'];
+                    $state['last_id'] = (int) end($chunk);
+                }
+                $hasMore = count($chunk) === $batch;
+                if ($hasMore) {
+                    update_option(State::REINDEX_STATE, $state, false);
+                    update_option(State::REINDEXING, time(), true);
+                }
+            } while ($hasMore && (microtime(true) - $tickStart) < $budgetSeconds);
 
-            if (count($chunk) === $batch) {
-                update_option(State::REINDEX_STATE, $state, false);
+            if ($hasMore) {
                 if (function_exists('as_enqueue_async_action')) {
-                    as_enqueue_async_action(\EurekaSearch\Plugin::REINDEX, [], \EurekaSearch\Plugin::GROUP, true);
+                    // Distinct cursor arg so Action Scheduler `$unique = true` never collides with the in-progress action
+                    as_enqueue_async_action(\EurekaSearch\Plugin::REINDEX, ['after' => (int) $state['last_id']], \EurekaSearch\Plugin::GROUP, true);
                 }
                 return ['status' => 'running', 'indexed' => $state['indexed'], 'skipped' => $state['skipped'], 'last_id' => $state['last_id']];
             }
@@ -241,6 +250,26 @@ final class Indexer
             State::error('reindex: ' . $e->getMessage());
             throw $e;
         }
+    }
+
+    /** Abort an in-progress or stuck background reindex and drop its staging collection. */
+    public function cancelReindex(): bool
+    {
+        $state = get_option(State::REINDEX_STATE, null);
+        $collection = is_array($state) && !empty($state['collection']) ? (string) $state['collection'] : null;
+        if ($collection !== null) {
+            try {
+                $this->gateway->reindexAbort($collection);
+            } catch (\Throwable) {
+                // ignore if already dropped
+            }
+        }
+        if (function_exists('as_unschedule_all_actions')) {
+            as_unschedule_all_actions(\EurekaSearch\Plugin::REINDEX, null, \EurekaSearch\Plugin::GROUP);
+        }
+        delete_option(State::REINDEX_STATE);
+        delete_option(State::REINDEXING);
+        return $collection !== null;
     }
 
     /** @param int[] $chunk @return array{indexed:int, skipped:int} */

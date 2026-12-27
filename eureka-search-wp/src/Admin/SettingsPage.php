@@ -7,6 +7,7 @@ use EurekaSearch\Plugin;
 use EurekaSearch\State;
 use EurekaSearch\Sync\DriftDetector;
 use EurekaSearch\Sync\GatewayClient;
+use EurekaSearch\Sync\Indexer;
 use EurekaSearch\Sync\QueueStore;
 use EurekaSearch\Sync\TranslatePress;
 
@@ -93,11 +94,14 @@ final class SettingsPage
             $msg = sprintf('ERP drift scan: %d scanned, %d drifted (%s).', $res['scanned'], $res['drifted'], $res['seeded'] ? 'baseline seeded' : 'queued');
         } elseif ($do === 'reindex' && function_exists('as_enqueue_async_action')) {
             if (State::reindexing()) {
-                $msg = 'A full reindex is already running.';
+                $msg = 'A full reindex is already running. Use "Cancel / Reset reindex" if it is stuck.';
             } else {
-                as_enqueue_async_action(Plugin::REINDEX, [], Plugin::GROUP, true);
+                as_enqueue_async_action(Plugin::REINDEX, ['after' => 0], Plugin::GROUP, true);
                 $msg = 'Full reindex scheduled in background (Action Scheduler). Refresh in a minute to check Last reindex status.';
             }
+        } elseif ($do === 'cancel_reindex') {
+            Indexer::make()->cancelReindex();
+            $msg = 'Reindex lock cleared and staging collection aborted.';
         } elseif ($do === 'drain') {
             Plugin::scheduleDrainSoon();
             $msg = 'Queue drain scheduled.';
@@ -211,6 +215,9 @@ final class SettingsPage
                 <button class="button" name="do" value="delta">Scan ERP drift now</button>
                 <button class="button" name="do" value="reconcile">Reconcile now</button>
                 <button class="button button-primary" name="do" value="reindex">Full reindex now</button>
+                <?php if (State::reindexing()) : ?>
+                    <button class="button" name="do" value="cancel_reindex" style="color:#b32d2e;border-color:#b32d2e">Cancel / Reset reindex</button>
+                <?php endif; ?>
             </form>
         </div>
         <?php
