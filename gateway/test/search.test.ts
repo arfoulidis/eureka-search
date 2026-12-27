@@ -165,6 +165,15 @@ describe('Searcher', () => {
     expect(out.response.corrected_from).toBe('katsav idi');
     expect(out.response.relaxed).toBeUndefined();
   });
+  it('does not relax or dilute small exact multi-word hit sets (< 3 hits)', async () => {
+    const f = fake((s) => {
+      if (s.drop_tokens_threshold === 1) return res('generic_1', 'generic_2', 'generic_3', 'generic_4');
+      return res('exact_backpack');
+    });
+    const out = await new Searcher(f.ts).search('t', { q: 'ergaliothiki platis' });
+    expect(out.response.hits.map((h) => h.id)).toEqual(['exact_backpack']);
+    expect(out.response.relaxed).toBeUndefined();
+  });
   it('relaxed pass drops bare numbers when alphabetic words exist so numbers cannot hijack results', async () => {
     const f = fake((s) => (s.drop_tokens_threshold === 1 && String(s.q) === 'katsavidi' ? res('screw_1', 'screw_2') : res()));
     const out = await new Searcher(f.ts).search('t', { q: 'katsavidi 999 11' });

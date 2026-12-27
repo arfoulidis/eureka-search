@@ -5,10 +5,12 @@ export function foldGreek(s: string): string {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ς/g, 'σ');
 }
 
+const GREEKLISH_SUFFIX = /(?:i[ao]n|i[aeo]s|[aeio]s|[ao]n|us)$/;
+
 function greeklishCanon(foldedToken: string): string {
   const g = greeklish(foldedToken);
   if (g.length >= 5) {
-    const stripped = g.replace(/[aeiou]+$/, '');
+    const stripped = g.replace(GREEKLISH_SUFFIX, '').replace(/[aeiou]+$/, '');
     if (stripped.length >= 3) return stripped;
   }
   return g;

@@ -81,5 +81,15 @@ describe('greeklishKey (recall channel)', () => {
     expect(greeklishKey('kleidia')).toBe(greeklishKey(fold('Κλειδιά')));
     expect(greeklishKey('gantia')).toBe(greeklishKey(fold('Γάντια')));
   });
+  it('Greeklish genitive/plural -is/-es/-as/-os/-on endings converge with Greek stems', () => {
+    expect(greeklishKey('platis')).toBe(greeklishKey(fold('πλάτης')));
+    expect(greeklishKey('kremes')).toBe(greeklishKey(fold('κρέμες')));
+    expect(greeklishKey('vides')).toBe(greeklishKey(fold('βίδες')));
+    expect(greeklishKey('ergasias')).toBe(greeklishKey(fold('εργασίας')));
+    expect(greeklishKey('mpatarias')).toBe(greeklishKey(fold('μπαταρίας')));
+    expect(greeklishKey('ergaleion')).toBe(greeklishKey(fold('εργαλείων')));
+    expect(greeklishKey('ergaliothikes')).toBe(greeklishKey(fold('εργαλειοθήκες')));
+    expect(greeklishKey('antiliakos')).toBe(greeklishKey(fold('αντηλιακός')));
+  });
   it('short tokens untouched', () => expect(greeklishKey('spf')).toBe('spf'));
 });

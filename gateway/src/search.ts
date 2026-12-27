@@ -571,8 +571,7 @@ export class Searcher {
       }
     }
     let relaxed = false;
-    const hasPureDigit = used.tokens.some((t) => /^\d+$/.test(t));
-    if (used.tokens.length > 1 && (hasPureDigit ? ranked.merged.length === 0 : ranked.merged.length < MIN_HITS)) {
+    if (used.tokens.length > 1 && ranked.merged.length === 0) {
       // dropping tokens must never leave 1-2 letter fragments (`usb-c` -> `c`) or let bare numbers hijack word queries (`katsavidi 999 11` -> `11-...`)
       const alphaWords = used.tokens.filter((t) => /\p{L}/u.test(t) && t.length >= 3);
       const strong = alphaWords.length > 0 ? alphaWords : used.tokens.filter((t) => t.length >= 3 || /\d/.test(t));
