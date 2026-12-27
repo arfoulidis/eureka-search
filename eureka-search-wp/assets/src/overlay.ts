@@ -1,5 +1,5 @@
 import { debounce, getRecentSearches, removeRecentSearch, saveRecentSearch, SearchClient } from './client';
-import { el, isSafeUrl, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite } from './render';
+import { el, isSafeUrl, MIC_PATH, BACK_PATH, renderBanner, renderProductCard, svgIcon, announcePolite } from './render';
 import type { EurekaConfig, SearchResponse, TaxonomyHit } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
 
@@ -15,6 +15,8 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
   let modalBody: HTMLElement | null = null;
   let modalVoiceCtrl: ReturnType<typeof createVoiceController> | null = null;
   let activeTriggerInput: HTMLInputElement | null = null;
+  let suppressMobileFocusUntil = 0;
+  let modalHistoryPushed = false;
 
   // Delay overlay search telemetry until user pauses typing, clicks, or submits (avoids prefix spam).
   let trackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -234,8 +236,16 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       autocomplete: 'off',
       autofocus: true,
     });
-    const closeBtn = el('button', { type: 'button', class: 'es-icon-btn es-modal-close', 'aria-label': cfg.i18n.close }, svgIcon(CLOSE_PATH));
-    closeBtn.addEventListener('click', () => modal?.close());
+    const backBtn = el(
+      'button',
+      { type: 'button', class: 'es-icon-btn es-modal-back', 'aria-label': cfg.i18n.close },
+      svgIcon(BACK_PATH),
+    );
+    const closeModal = () => {
+      suppressMobileFocusUntil = Date.now() + 400;
+      modal?.close();
+    };
+    backBtn.addEventListener('click', closeModal);
 
     const form = el('form', { class: 'es-modal-form', action: cfg.searchUrl || '/', method: 'get' },
       el('label', { for: inputId, class: 'es-sr-only' }, cfg.i18n.searchLabel),
@@ -263,15 +273,32 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
 
     const header = el('div', { class: 'es-modal-head' },
       el('h1', { id: titleId, class: 'es-sr-only' }, cfg.i18n.searchLabel),
+      backBtn,
       form,
-      closeBtn,
     );
     const body = el('div', { class: 'es-modal-body' });
 
     const dlg = el('dialog', { class: 'es-modal', closedby: 'any', 'aria-labelledby': titleId }, header, body);
     dlg.addEventListener('close', () => {
+      suppressMobileFocusUntil = Date.now() + 400;
       modalVoiceCtrl?.stop();
-      if (activeTriggerInput) activeTriggerInput.value = input.value;
+      if (activeTriggerInput) {
+        activeTriggerInput.value = input.value;
+        activeTriggerInput.blur();
+      }
+      if (modalHistoryPushed) {
+        modalHistoryPushed = false;
+        if (window.history.state?.esModal) {
+          window.history.back();
+        }
+      }
+    });
+    window.addEventListener('popstate', () => {
+      if (dlg.open) {
+        modalHistoryPushed = false;
+        suppressMobileFocusUntil = Date.now() + 400;
+        dlg.close();
+      }
     });
 
     const runModalSearch = debounce(async (q: string) => {
@@ -308,7 +335,15 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
   const openModalFor = async (trigger: HTMLInputElement) => {
     activeTriggerInput = trigger;
     const dlg = ensureModal();
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) {
+      dlg.showModal();
+      try {
+        window.history.pushState({ ...(window.history.state || {}), esModal: 1 }, '');
+        modalHistoryPushed = true;
+      } catch {
+        modalHistoryPushed = false;
+      }
+    }
     if (modalInput) {
       modalInput.value = trigger.value;
       modalInput.focus();
@@ -468,6 +503,10 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
 
     input.addEventListener('focus', () => {
       if (window.matchMedia?.(MOBILE_MQ).matches) {
+        if (Date.now() < suppressMobileFocusUntil) {
+          input.blur();
+          return;
+        }
         void openModalFor(input);
         return;
       }

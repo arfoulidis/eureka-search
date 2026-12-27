@@ -44,6 +44,7 @@ export function svgIcon(pathD: string, cls = 'es-ico'): SVGSVGElement {
 
 export const MIC_PATH = 'M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8';
 export const CLOSE_PATH = 'M18 6 6 18M6 6l12 12';
+export const BACK_PATH = 'M19 12H5M12 19l-7-7 7-7';
 export const SEARCH_PATH = 'M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.35-4.35';
 
 /** Allow only relative paths (`/foo`) or http(s) URLs; block javascript:, data:, protocol-relative //. */

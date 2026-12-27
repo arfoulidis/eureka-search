@@ -430,14 +430,19 @@ dialog.es-modal[open] {
 .es-modal-head {
   position: sticky;
   inset-block-start: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: max(10px, env(safe-area-inset-top)) 12px 10px;
   border-bottom: 1px solid var(--es-border);
   background: var(--es-bg);
 }
-.es-modal-form { flex: 1; display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
+.es-modal-head button.es-modal-back {
+  flex: 0 0 auto;
+  color: var(--es-text);
+}
+.es-modal-form { flex: 1 1 0; display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
 .es-modal-form input.es-modal-input[type="search"] {
   flex: 1;
   min-inline-size: 0;

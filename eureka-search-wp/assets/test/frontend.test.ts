@@ -290,6 +290,14 @@ describe('Overlay', () => {
     expect(dlg?.hasAttribute('open')).toBe(true);
     expect(dlg?.hasAttribute('role')).toBe(false);
     expect(dlg?.hasAttribute('aria-modal')).toBe(false);
+
+    // Clicking Back button closes modal and suppresses immediate focus-restore re-open loop
+    const backBtn = dlg!.querySelector<HTMLButtonElement>('.es-modal-back')!;
+    expect(dlg!.querySelector('.es-modal-close')).toBeNull();
+    backBtn.click();
+    expect(dlg?.hasAttribute('open')).toBe(false);
+    input.dispatchEvent(new Event('focus'));
+    expect(dlg?.hasAttribute('open')).toBe(false);
   });
 
   it('neutralizes WoodMart ajax search class and skips identical didYouMean banner', async () => {
