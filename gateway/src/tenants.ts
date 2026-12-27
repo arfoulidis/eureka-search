@@ -23,7 +23,8 @@ export function loadTenants(file: string): Tenant[] {
   return list;
 }
 
-const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+export const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+export const bearer = (authHeader: string | undefined) => authHeader?.replace(/^Bearer\s+/i, '');
 
 export class TenantRegistry {
   constructor(private tenants: Tenant[]) {}

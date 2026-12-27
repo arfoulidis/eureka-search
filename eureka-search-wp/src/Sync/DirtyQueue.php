@@ -24,11 +24,6 @@ final class DirtyQueue
         return new self(new QueueStore(), ProductExtractor::fromConfig(), GatewayClient::fromConfig());
     }
 
-    public function store(): QueueStore
-    {
-        return $this->store;
-    }
-
     /** Drain batches until empty, an outage, or the time budget runs out. */
     public function drain(float $budgetSeconds = 20.0, ?int $batchSize = null): array
     {
@@ -69,7 +64,7 @@ final class DirtyQueue
             if (!$stats['stopped'] && get_option(State::TAX_DIRTY)) {
                 try {
                     (new TaxonomySync($this->gateway))->push();
-                } catch (GatewayException $e) {
+                } catch (\RuntimeException $e) {
                     State::error('taxonomy sync: ' . $e->getMessage());
                 }
             }
@@ -144,7 +139,7 @@ final class DirtyQueue
             try {
                 $this->gateway->ingest(array_values($docs));
                 $done = array_keys($docs);
-            } catch (GatewayException $e) {
+            } catch (\RuntimeException $e) {
                 if ($this->isOutage($e)) {
                     $out['outage'] = $e->getMessage();
                     State::error('ingest: ' . $e->getMessage());
@@ -160,7 +155,7 @@ final class DirtyQueue
                         try {
                             $this->gateway->ingest([$doc]);
                             $done[] = $id;
-                        } catch (GatewayException $e2) {
+                        } catch (\RuntimeException $e2) {
                             if ($this->isOutage($e2)) {
                                 $out['outage'] = $e2->getMessage();
                                 State::error('ingest: ' . $e2->getMessage());
@@ -187,7 +182,7 @@ final class DirtyQueue
                 $this->gateway->deleteMany($deletes);
                 array_push($done, ...$deletes);
                 $out['deleted'] = count($deletes);
-            } catch (GatewayException $e) {
+            } catch (\RuntimeException $e) {
                 $out['outage'] = $e->getMessage();
                 State::error('delete: ' . $e->getMessage());
             }
@@ -210,9 +205,9 @@ final class DirtyQueue
         return $out;
     }
 
-    private function isOutage(GatewayException $e): bool
+    private function isOutage(\RuntimeException $e): bool
     {
         // transport failure, auth/config problem, rate limit, gateway/nginx down
-        return in_array($e->status, [0, 401, 403, 429, 503, 504], true);
+        return in_array((int) $e->getCode(), [0, 401, 403, 429, 503, 504], true);
     }
 }

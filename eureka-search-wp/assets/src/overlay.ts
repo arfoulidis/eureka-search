@@ -1,5 +1,5 @@
 import { debounce, SearchClient } from './client';
-import { el, isSafeUrl, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite, wireDialogLightDismiss } from './render';
+import { el, isSafeUrl, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite } from './render';
 import type { EurekaConfig, SearchResponse, TaxonomyHit } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
 
@@ -211,7 +211,6 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     const body = el('div', { class: 'es-modal-body' });
 
     const dlg = el('dialog', { class: 'es-modal', closedby: 'any', 'aria-labelledby': titleId }, header, body);
-    wireDialogLightDismiss(dlg);
     dlg.addEventListener('close', () => {
       modalVoiceCtrl?.stop();
       if (activeTriggerInput) activeTriggerInput.value = input.value;

@@ -4,8 +4,8 @@ import type { AnalyticsStore, EventType } from './analytics.js';
 import { buildProductDoc, buildStockPatch, type IngestProduct } from './document.js';
 import { RateLimiter } from './ratelimit.js';
 import { mergeRules } from './rules.js';
-import { type MultiSearcher, SearchError, Searcher, type SortKey } from './search.js';
-import { type Tenant, TenantRegistry } from './tenants.js';
+import { SearchError, Searcher, type SortKey } from './search.js';
+import { bearer, type Tenant, TenantRegistry } from './tenants.js';
 import type { Typesense } from './typesense/client.js';
 import { TypesenseError } from './typesense/client.js';
 import { abortReindex, finishReindex, replaceTaxonomies, startReindex } from './typesense/reindex.js';
@@ -13,7 +13,7 @@ import { productsAlias, taxonomiesAlias } from './typesense/schema.js';
 import { analyze } from './text/pipeline.js';
 
 export interface AppDeps {
-  ts: Typesense & MultiSearcher;
+  ts: Typesense;
   tenants: TenantRegistry;
   analytics?: AnalyticsStore;
   adminKey?: string;
@@ -24,8 +24,6 @@ export interface AppDeps {
   reloadTenants?: () => Promise<{ count: number; added: string[] }>;
   runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null }>;
 }
-
-const bearer = (req: FastifyRequest) => req.headers.authorization?.replace(/^Bearer\s+/i, '');
 
 function resolveTrustProxy(v?: boolean | string | string[]): boolean | string | string[] {
   if (v !== undefined) return v;
@@ -57,7 +55,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return t;
   };
   const adminTenant = (req: FastifyRequest, reply: FastifyReply): Tenant | undefined => {
-    const t = deps.tenants.byIngestKey(bearer(req));
+    const t = deps.tenants.byIngestKey(bearer(req.headers.authorization));
     if (!t) reply.code(401).send({ error: 'invalid ingest key' });
     return t;
   };
@@ -172,13 +170,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const rules = mergeRules({ synonyms: t.synonyms, redirects: t.redirects, pins: t.pins }, deps.analytics?.tenantRules(t.id));
     const out = await searcher.search(t.id, { ...params(req.query as SearchQuery), popularQueries: t.popularQueries, rules }, true);
     return out;
-  });
-
-  app.get('/v1/analyze', async (req, reply) => {
-    const t = adminTenant(req, reply);
-    if (!t) return reply;
-    const { q = '', mode = 'query' } = req.query as { q?: string; mode?: string };
-    return analyze(q, mode === 'index' ? 'index' : 'query');
   });
 
   // ---- ingest (server-to-server) ----

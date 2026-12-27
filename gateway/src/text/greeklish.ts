@@ -1,5 +1,4 @@
 import { isGreekWord } from './fold.js';
-import { stemGreek } from './stemmer.js';
 
 /**
  * Greeklish canonical form. Input: a folded token. Output: ASCII phonetic key.
@@ -64,14 +63,4 @@ function latinCanon(w: string): string {
 export function greeklish(token: string): string {
   const latin = isGreekWord(token) ? transliterate(token) : token;
   return latinCanon(latin);
-}
-
-/**
- * Greeklish key for the recall channel: phonetic canon of the Greek stem, one trailing vowel
- * dropped (length >= 5), so `αντηλιακή`, `antiliaki` and `antiliako` all land on `adiliak`.
- * Same function at index and query time. Queries run it with prefix search.
- */
-export function greeklishKey(token: string): string {
-  const g = greeklish(isGreekWord(token) ? stemGreek(token) : token);
-  return g.length >= 5 ? g.replace(/[aeiou]$/, '') : g;
 }

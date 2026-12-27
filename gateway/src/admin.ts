@@ -1,11 +1,10 @@
-import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AnalyticsStore } from './analytics.js';
 import { dashboardHtml } from './dashboard.js';
 import { RateLimiter } from './ratelimit.js';
 import { mergeRules } from './rules.js';
 import type { Searcher, SortKey } from './search.js';
-import type { Tenant, TenantRegistry } from './tenants.js';
+import { bearer, same, type Tenant, type TenantRegistry } from './tenants.js';
 import type { Typesense } from './typesense/client.js';
 import { productsAlias, taxonomiesAlias } from './typesense/schema.js';
 
@@ -22,9 +21,6 @@ export interface AdminDeps {
 
 type Actor = { role: 'agency'; tenantId: null } | { role: 'tenant'; tenantId: string };
 
-const bearer = (req: FastifyRequest) => req.headers.authorization?.replace(/^Bearer\s+/i, '');
-const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const adminKey = deps.adminKey ?? process.env.ADMIN_API_KEY ?? '';
   const adminPerIp = new RateLimiter(deps.adminPerMinutePerIp ?? 60, Math.min(20, deps.adminPerMinutePerIp ?? 60));
@@ -34,7 +30,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
       reply.header('Retry-After', '5').code(429).send({ error: 'rate limited' });
       return undefined;
     }
-    const key = bearer(req);
+    const key = bearer(req.headers.authorization);
     if (!key) {
       reply.code(401).send({ error: 'missing admin key' });
       return undefined;

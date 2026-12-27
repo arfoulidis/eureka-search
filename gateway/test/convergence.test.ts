@@ -66,7 +66,7 @@ describe('Greeklish convergence', () => {
       });
 });
 
-import { greeklishKey } from '../src/text/greeklish.js';
+import { greeklishKey } from '../src/text/pipeline.js';
 describe('greeklishKey (recall channel)', () => {
   it('gender/case forms and Latin spellings share a key', () => {
     const k = greeklishKey(fold('αντηλιακή'));

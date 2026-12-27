@@ -8,7 +8,6 @@ use EurekaSearch\Sync\Hooks;
 use EurekaSearch\Sync\Indexer;
 use EurekaSearch\Sync\ProductExtractor;
 use EurekaSearch\Sync\QueueStore;
-use EurekaSearch\Sync\TaxonomySync;
 
 final class Plugin
 {
@@ -111,10 +110,5 @@ final class Plugin
         if (function_exists('as_enqueue_async_action') && did_action('action_scheduler_init')) {
             as_enqueue_async_action(self::DRAIN_NOW, [], self::GROUP, true);
         }
-    }
-
-    public static function taxonomySync(): TaxonomySync
-    {
-        return new TaxonomySync(GatewayClient::fromConfig());
     }
 }

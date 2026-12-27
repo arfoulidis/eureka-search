@@ -32,7 +32,7 @@ final class GatewayClient
         return (int) ($this->request('POST', '/v1/ingest', $body, 60.0)['imported'] ?? 0);
     }
 
-    /** Fast stock/price patch. Throws GatewayException(404) when the doc is not indexed yet. */
+    /** Fast stock/price patch. Throws \RuntimeException(code 404) when the doc is not indexed yet. */
     public function patch(int|string $id, array $fields, float $timeout = 3.0): void
     {
         $this->request('PATCH', '/v1/products/' . rawurlencode((string) $id), $fields, $timeout);
@@ -89,7 +89,7 @@ final class GatewayClient
         try {
             $this->request('GET', '/healthz', null, 3.0, false);
             return true;
-        } catch (GatewayException) {
+        } catch (\RuntimeException) {
             return false;
         }
     }
@@ -97,7 +97,7 @@ final class GatewayClient
     private function request(string $method, string $path, mixed $body = null, ?float $timeout = null, bool $auth = true): array
     {
         if ($this->baseUrl === '') {
-            throw new GatewayException('Gateway URL not configured');
+            throw new \RuntimeException('Gateway URL not configured');
         }
         $args = [
             'method' => $method,
@@ -116,14 +116,14 @@ final class GatewayClient
 
         $res = wp_remote_request($this->baseUrl . $path, $args);
         if (is_wp_error($res)) {
-            throw new GatewayException("$method $path: " . $res->get_error_message(), 0);
+            throw new \RuntimeException("$method $path: " . $res->get_error_message(), 0);
         }
         $status = (int) wp_remote_retrieve_response_code($res);
         $raw = (string) wp_remote_retrieve_body($res);
         $json = $raw === '' ? [] : json_decode($raw, true);
         if ($status < 200 || $status >= 300) {
             $msg = is_array($json) && isset($json['error']) ? (string) $json['error'] : substr($raw, 0, 200);
-            throw new GatewayException("$method $path: HTTP $status $msg", $status);
+            throw new \RuntimeException("$method $path: HTTP $status $msg", $status);
         }
         return is_array($json) ? $json : [];
     }

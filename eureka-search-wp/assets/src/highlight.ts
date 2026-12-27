@@ -1,56 +1,13 @@
+import { greeklish } from '../../../gateway/src/text/greeklish';
 import type { FilterState, SortKey } from './types';
 
 export function foldGreek(s: string): string {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ς/g, 'σ');
 }
 
-const GR_DIGRAPHS: Array<[string, string]> = [
-  ['ου', 'u'], ['αι', 'e'], ['ει', 'i'], ['οι', 'i'], ['υι', 'i'],
-  ['μπ', 'b'], ['ντ', 'd'], ['γκ', 'g'], ['γγ', 'g'],
-];
-const GR_LETTERS: Record<string, string> = {
-  α: 'a', β: 'v', γ: 'g', δ: 'd', ε: 'e', ζ: 'z', η: 'i', θ: 'th', ι: 'i', κ: 'k', λ: 'l', μ: 'm',
-  ν: 'n', ξ: 'x', ο: 'o', π: 'p', ρ: 'r', σ: 's', τ: 't', υ: 'i', φ: 'f', χ: 'ch', ψ: 'ps', ω: 'o',
-};
-const GR_VOICELESS = 'κξπστφχψ';
-
 function greeklishCanon(foldedToken: string): string {
-  let s = foldedToken;
-  if (/[α-ω]/.test(s)) {
-    let out = '';
-    for (let i = 0; i < s.length; ) {
-      const two = s.slice(i, i + 2);
-      if (two === 'αυ' || two === 'ευ') {
-        out += (two === 'αυ' ? 'a' : 'e') + (GR_VOICELESS.includes(s[i + 2] ?? '') ? 'f' : 'v');
-        i += 2;
-        continue;
-      }
-      const dg = GR_DIGRAPHS.find(([g]) => g === two);
-      if (dg) {
-        out += dg[1];
-        i += 2;
-        continue;
-      }
-      out += GR_LETTERS[s[i]!] ?? s[i]!;
-      i++;
-    }
-    s = out;
-  }
-  s = s
-    .replace(/([^aeiouytcps\d])h$/, '$1i')
-    .replace(/([ae])[uv](?=[ptkxsfc]|ch|ps)/g, '$1f')
-    .replace(/([ae])u(?=[bdgzlmnrvaeiouyh])/g, '$1v')
-    .replace(/ou/g, 'u')
-    .replace(/ai/g, 'e')
-    .replace(/[eou]i/g, 'i')
-    .replace(/y/g, 'i')
-    .replace(/ph/g, 'f')
-    .replace(/ks/g, 'x')
-    .replace(/m[pb]/g, 'b')
-    .replace(/n[td]/g, 'd')
-    .replace(/g[kg]/g, 'g')
-    .replace(/([bcdfghjklmnpqrstvwxz])\1/g, '$1');
-  return s.length >= 5 ? s.replace(/[aeiou]$/, '') : s;
+  const g = greeklish(foldedToken);
+  return g.length >= 5 ? g.replace(/[aeiou]$/, '') : g;
 }
 
 /** Accent/case/Greeklish-insensitive highlight returning safe DOM nodes (never innerHTML). */

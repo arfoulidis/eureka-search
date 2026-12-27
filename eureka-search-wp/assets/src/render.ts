@@ -119,22 +119,6 @@ export function renderBanner(res: SearchResponse, cfg: EurekaConfig): HTMLElemen
   return null;
 }
 
-/** Light-dismiss pointer fallback when <dialog closedby="any"> is unsupported (Safari). */
-export function wireDialogLightDismiss(dialog: HTMLDialogElement): void {
-  if ('closedBy' in HTMLDialogElement.prototype) return;
-  const outside = (e: PointerEvent) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  let pressedOutside = false;
-  dialog.addEventListener('pointerdown', (e) => {
-    pressedOutside = outside(e);
-  });
-  dialog.addEventListener('pointerup', (e) => {
-    if (pressedOutside && outside(e)) dialog.close();
-  });
-}
-
 let announcer: HTMLElement | null = null;
 let announceTimer: ReturnType<typeof setTimeout> | undefined;
 

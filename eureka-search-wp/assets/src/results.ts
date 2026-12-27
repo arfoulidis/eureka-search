@@ -1,6 +1,6 @@
 import { SearchClient } from './client';
 import { buildFilterBy, parseUrlState, serializeUrlState } from './highlight';
-import { announcePolite, CLOSE_PATH, el, MIC_PATH, renderBanner, renderProductCard, SEARCH_PATH, svgIcon, wireDialogLightDismiss } from './render';
+import { announcePolite, CLOSE_PATH, el, MIC_PATH, renderBanner, renderProductCard, SEARCH_PATH, svgIcon } from './render';
 import type { EurekaConfig, FacetGroup, FilterState, SearchResponse, SortKey } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
 
@@ -172,7 +172,6 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     drawerBody,
   );
   drawer.querySelector('.es-icon-btn')?.addEventListener('click', () => drawer.close());
-  wireDialogLightDismiss(drawer);
 
   const searchId = 'es-results-q';
   const input = el('input', { id: searchId, type: 'search', class: 'es-results-input', value: state.q, placeholder: cfg.i18n.searchPlaceholder });

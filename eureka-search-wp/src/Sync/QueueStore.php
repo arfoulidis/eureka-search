@@ -19,11 +19,6 @@ final class QueueStore
         $this->table = $wpdb->prefix . 'eureka_search_queue';
     }
 
-    public function table(): string
-    {
-        return $this->table;
-    }
-
     public function install(): void
     {
         global $wpdb;

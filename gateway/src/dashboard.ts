@@ -140,15 +140,9 @@ pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;overflow:aut
     });
   });
 
-  // Modal fallback
+  // Quick-rule modal
   const dlg = $('ruleModal');
   $('rmCancel').addEventListener('click', () => dlg.close());
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    let downOut = false;
-    const out = (e) => { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
-    dlg.addEventListener('pointerdown', (e) => { downOut = out(e); });
-    dlg.addEventListener('pointerup', (e) => { if (downOut && out(e)) dlg.close(); });
-  }
   const openQuick = (kind, query) => {
     modalCtx = { kind, query };
     $('rmTitle').textContent = kind === 'synonym' ? 'Add 1-Click Synonym' : 'Add 1-Click Redirect';

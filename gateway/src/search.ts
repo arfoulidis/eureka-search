@@ -1,13 +1,9 @@
 import { type TenantRules, expandSynonyms, matchPin, matchRedirect } from './rules.js';
-import type { SearchHit, SearchResult } from './typesense/client.js';
+import type { SearchHit, SearchResult, Typesense } from './typesense/client.js';
 import { productsAlias, taxonomiesAlias } from './typesense/schema.js';
 import { isBarcode, looksLikeIdentifier, normalizeIdentifier } from './text/compound.js';
 import { layoutCandidate } from './text/keyboard.js';
 import { type Analysis, analyze } from './text/pipeline.js';
-
-export interface MultiSearcher {
-  multiSearch(searches: object[]): Promise<{ results: SearchResult[] }>;
-}
 
 export const MAX_QUERY_CHARS = 120;
 export const MAX_QUERY_TOKENS = 12;
@@ -369,7 +365,7 @@ const SORT_CMP: Record<string, (a: Ranked, b: Ranked) => number> = {
 const strip = ({ _type, ...rest }: Record<string, unknown>) => rest;
 
 export class Searcher {
-  constructor(private ts: MultiSearcher) {}
+  constructor(private ts: Pick<Typesense, 'multiSearch'>) {}
 
   async search(tenant: string, p: SearchParams, explain = false): Promise<{ response: SearchResponse; explain?: Explain }> {
     const t0 = performance.now();

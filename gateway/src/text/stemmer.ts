@@ -1,159 +1,143 @@
 // Port of Apache Lucene GreekStemmer (Apache-2.0), itself an implementation of
 // Georgios Ntais, "Development of a Stemmer for the Greek Language".
 // Input MUST be lowercased, tonos-stripped, final sigma folded to sigma.
-// Generated mechanically by ref/port.py from ref/GreekStemmer.java; do not hand-edit rules.
+// Source: Apache Lucene analysis/el/GreekStemmer.java (Apache-2.0).
 
-function endsWith(s: string[], len: number, suffix: string): boolean {
-  const n = suffix.length;
-  if (n > len) return false;
-  for (let i = n - 1; i >= 0; i--) if (s[len - (n - i)] !== suffix[i]) return false;
-  return true;
+const endsWithVowel = (w: string) => w.length > 0 && 'αεηιουω'.includes(w[w.length - 1]!);
+const endsWithVowelNoY = (w: string) => w.length > 0 && 'αεηιοω'.includes(w[w.length - 1]!);
+
+  function rule0(w: string): string {
+  if (w.length > 9 && (w.endsWith("καθεστωτοσ") || w.endsWith("καθεστωτων")))
+    return w.slice(0, -4);
+
+  if (w.length > 8 && (w.endsWith("γεγονοτοσ") || w.endsWith("γεγονοτων"))) return w.slice(0, -4);
+
+  if (w.length > 8 && w.endsWith("καθεστωτα")) return w.slice(0, -3);
+
+  if (w.length > 7 && (w.endsWith("τατογιου") || w.endsWith("τατογιων"))) return w.slice(0, -4);
+
+  if (w.length > 7 && w.endsWith("γεγονοτα")) return w.slice(0, -3);
+
+  if (w.length > 7 && w.endsWith("καθεστωσ")) return w.slice(0, -2);
+
+  if (w.length > 6 && (w.endsWith("σκαγιου"))
+      || w.endsWith("σκαγιων")
+      || w.endsWith("ολογιου")
+      || w.endsWith("ολογιων")
+      || w.endsWith("κρεατοσ")
+      || w.endsWith("κρεατων")
+      || w.endsWith("περατοσ")
+      || w.endsWith("περατων")
+      || w.endsWith("τερατοσ")
+      || w.endsWith("τερατων")) return w.slice(0, -4);
+
+  if (w.length > 6 && w.endsWith("τατογια")) return w.slice(0, -3);
+
+  if (w.length > 6 && w.endsWith("γεγονοσ")) return w.slice(0, -2);
+
+  if (w.length > 5
+      && (w.endsWith("φαγιου")
+          || w.endsWith("φαγιων")
+          || w.endsWith("σογιου")
+          || w.endsWith("σογιων"))) return w.slice(0, -4);
+
+  if (w.length > 5
+      && (w.endsWith("σκαγια")
+          || w.endsWith("ολογια")
+          || w.endsWith("κρεατα")
+          || w.endsWith("περατα")
+          || w.endsWith("τερατα"))) return w.slice(0, -3);
+
+  if (w.length > 4
+      && (w.endsWith("φαγια")
+          || w.endsWith("σογια")
+          || w.endsWith("φωτοσ")
+          || w.endsWith("φωτων"))) return w.slice(0, -3);
+
+  if (w.length > 4
+      && (w.endsWith("κρεασ") || w.endsWith("περασ") || w.endsWith("τερασ")))
+    return w.slice(0, -2);
+
+  if (w.length > 3 && w.endsWith("φωτα")) return w.slice(0, -2);
+
+  if (w.length > 2 && w.endsWith("φωσ")) return w.slice(0, -1);
+
+  return w;
 }
 
-function endsWithVowel(s: string[], len: number): boolean {
-  return len !== 0 && 'αεηιουω'.includes(s[len - 1]!);
-}
-
-function endsWithVowelNoY(s: string[], len: number): boolean {
-  return len !== 0 && 'αεηιοω'.includes(s[len - 1]!);
-}
-
-function inSet(set: Set<string>, s: string[], len: number): boolean {
-  return set.has(s.slice(0, len).join(''));
-}
-
-  function rule0(s: string[], len: number): number {
-  if (len > 9 && (endsWith(s, len, "καθεστωτοσ") || endsWith(s, len, "καθεστωτων")))
-    return len - 4;
-
-  if (len > 8 && (endsWith(s, len, "γεγονοτοσ") || endsWith(s, len, "γεγονοτων"))) return len - 4;
-
-  if (len > 8 && endsWith(s, len, "καθεστωτα")) return len - 3;
-
-  if (len > 7 && (endsWith(s, len, "τατογιου") || endsWith(s, len, "τατογιων"))) return len - 4;
-
-  if (len > 7 && endsWith(s, len, "γεγονοτα")) return len - 3;
-
-  if (len > 7 && endsWith(s, len, "καθεστωσ")) return len - 2;
-
-  if (len > 6 && (endsWith(s, len, "σκαγιου"))
-      || endsWith(s, len, "σκαγιων")
-      || endsWith(s, len, "ολογιου")
-      || endsWith(s, len, "ολογιων")
-      || endsWith(s, len, "κρεατοσ")
-      || endsWith(s, len, "κρεατων")
-      || endsWith(s, len, "περατοσ")
-      || endsWith(s, len, "περατων")
-      || endsWith(s, len, "τερατοσ")
-      || endsWith(s, len, "τερατων")) return len - 4;
-
-  if (len > 6 && endsWith(s, len, "τατογια")) return len - 3;
-
-  if (len > 6 && endsWith(s, len, "γεγονοσ")) return len - 2;
-
-  if (len > 5
-      && (endsWith(s, len, "φαγιου")
-          || endsWith(s, len, "φαγιων")
-          || endsWith(s, len, "σογιου")
-          || endsWith(s, len, "σογιων"))) return len - 4;
-
-  if (len > 5
-      && (endsWith(s, len, "σκαγια")
-          || endsWith(s, len, "ολογια")
-          || endsWith(s, len, "κρεατα")
-          || endsWith(s, len, "περατα")
-          || endsWith(s, len, "τερατα"))) return len - 3;
-
-  if (len > 4
-      && (endsWith(s, len, "φαγια")
-          || endsWith(s, len, "σογια")
-          || endsWith(s, len, "φωτοσ")
-          || endsWith(s, len, "φωτων"))) return len - 3;
-
-  if (len > 4
-      && (endsWith(s, len, "κρεασ") || endsWith(s, len, "περασ") || endsWith(s, len, "τερασ")))
-    return len - 2;
-
-  if (len > 3 && endsWith(s, len, "φωτα")) return len - 2;
-
-  if (len > 2 && endsWith(s, len, "φωσ")) return len - 1;
-
-  return len;
-}
-
-function rule1(s: string[], len: number): number {
-  if (len > 4 && (endsWith(s, len, "αδεσ") || endsWith(s, len, "αδων"))) {
-    len -= 4;
-    if (!(endsWith(s, len, "οκ")
-        || endsWith(s, len, "μαμ")
-        || endsWith(s, len, "μαν")
-        || endsWith(s, len, "μπαμπ")
-        || endsWith(s, len, "πατερ")
-        || endsWith(s, len, "γιαγι")
-        || endsWith(s, len, "νταντ")
-        || endsWith(s, len, "κυρ")
-        || endsWith(s, len, "θει")
-        || endsWith(s, len, "πεθερ"))) len += 2; // add back -αδ
+function rule1(w: string): string {
+  if (w.length > 4 && (w.endsWith("αδεσ") || w.endsWith("αδων"))) {
+    w = w.slice(0, -4);
+    if (!(w.endsWith("οκ")
+        || w.endsWith("μαμ")
+        || w.endsWith("μαν")
+        || w.endsWith("μπαμπ")
+        || w.endsWith("πατερ")
+        || w.endsWith("γιαγι")
+        || w.endsWith("νταντ")
+        || w.endsWith("κυρ")
+        || w.endsWith("θει")
+        || w.endsWith("πεθερ"))) w += 'αδ';
   }
-  return len;
+  return w;
 }
 
-function rule2(s: string[], len: number): number {
-  if (len > 4 && (endsWith(s, len, "εδεσ") || endsWith(s, len, "εδων"))) {
-    len -= 4;
-    if (endsWith(s, len, "οπ")
-        || endsWith(s, len, "ιπ")
-        || endsWith(s, len, "εμπ")
-        || endsWith(s, len, "υπ")
-        || endsWith(s, len, "γηπ")
-        || endsWith(s, len, "δαπ")
-        || endsWith(s, len, "κρασπ")
-        || endsWith(s, len, "μιλ")) len += 2; // add back -εδ
+function rule2(w: string): string {
+  if (w.length > 4 && (w.endsWith("εδεσ") || w.endsWith("εδων"))) {
+    w = w.slice(0, -4);
+    if (w.endsWith("οπ")
+        || w.endsWith("ιπ")
+        || w.endsWith("εμπ")
+        || w.endsWith("υπ")
+        || w.endsWith("γηπ")
+        || w.endsWith("δαπ")
+        || w.endsWith("κρασπ")
+        || w.endsWith("μιλ")) w += 'εδ';
   }
-  return len;
+  return w;
 }
 
-function rule3(s: string[], len: number): number {
-  if (len > 5 && (endsWith(s, len, "ουδεσ") || endsWith(s, len, "ουδων"))) {
-    len -= 5;
-    if (endsWith(s, len, "αρκ")
-        || endsWith(s, len, "καλιακ")
-        || endsWith(s, len, "πεταλ")
-        || endsWith(s, len, "λιχ")
-        || endsWith(s, len, "πλεξ")
-        || endsWith(s, len, "σκ")
-        || endsWith(s, len, "σ")
-        || endsWith(s, len, "φλ")
-        || endsWith(s, len, "φρ")
-        || endsWith(s, len, "βελ")
-        || endsWith(s, len, "λουλ")
-        || endsWith(s, len, "χν")
-        || endsWith(s, len, "σπ")
-        || endsWith(s, len, "τραγ")
-        || endsWith(s, len, "φε")) len += 3; // add back -ουδ
+function rule3(w: string): string {
+  if (w.length > 5 && (w.endsWith("ουδεσ") || w.endsWith("ουδων"))) {
+    w = w.slice(0, -5);
+    if (w.endsWith("αρκ")
+        || w.endsWith("καλιακ")
+        || w.endsWith("πεταλ")
+        || w.endsWith("λιχ")
+        || w.endsWith("πλεξ")
+        || w.endsWith("σκ")
+        || w.endsWith("σ")
+        || w.endsWith("φλ")
+        || w.endsWith("φρ")
+        || w.endsWith("βελ")
+        || w.endsWith("λουλ")
+        || w.endsWith("χν")
+        || w.endsWith("σπ")
+        || w.endsWith("τραγ")
+        || w.endsWith("φε")) w += 'ουδ';
   }
-  return len;
+  return w;
 }
 
 const exc4 = new Set<string>(["θ", "δ", "ελ", "γαλ", "ν", "π", "ιδ", "παρ"]);
 
-function rule4(s: string[], len: number): number {
-  if (len > 3 && (endsWith(s, len, "εωσ") || endsWith(s, len, "εων"))) {
-    len -= 3;
-    if (inSet(exc4, s, len)) len++; // add back -ε
+function rule4(w: string): string {
+  if (w.length > 3 && (w.endsWith("εωσ") || w.endsWith("εων"))) {
+    w = w.slice(0, -3);
+    if (exc4.has(w)) w += 'ε';
   }
-  return len;
+  return w;
 }
 
-function rule5(s: string[], len: number): number {
-  if (len > 2 && endsWith(s, len, "ια")) {
-    len -= 2;
-    if (endsWithVowel(s, len)) len++; // add back -ι
-  } else if (len > 3 && (endsWith(s, len, "ιου") || endsWith(s, len, "ιων"))) {
-    len -= 3;
-    if (endsWithVowel(s, len)) len++; // add back -ι
+function rule5(w: string): string {
+  if (w.length > 2 && w.endsWith("ια")) {
+    w = w.slice(0, -2);
+    if (endsWithVowel(w)) w += 'ι';
+  } else if (w.length > 3 && (w.endsWith("ιου") || w.endsWith("ιων"))) {
+    w = w.slice(0, -3);
+    if (endsWithVowel(w)) w += 'ι';
   }
-  return len;
+  return w;
 }
 
 const exc6 = new Set<string>([
@@ -162,41 +146,41 @@ const exc6 = new Set<string>([
             "ξικ", "συνομηλ", "πετσ", "πιτσ", "πικαντ", "πλιατσ", "ποστελν", "πρωτοδ", "σερτ",
             "συναδ", "τσαμ", "υποδ", "φιλον", "φυλοδ", "χασ"]);
 
-function rule6(s: string[], len: number): number {
+function rule6(w: string): string {
   let removed = false;
-  if (len > 3 && (endsWith(s, len, "ικα") || endsWith(s, len, "ικο"))) {
-    len -= 3;
+  if (w.length > 3 && (w.endsWith("ικα") || w.endsWith("ικο"))) {
+    w = w.slice(0, -3);
     removed = true;
-  } else if (len > 4 && (endsWith(s, len, "ικου") || endsWith(s, len, "ικων"))) {
-    len -= 4;
+  } else if (w.length > 4 && (w.endsWith("ικου") || w.endsWith("ικων"))) {
+    w = w.slice(0, -4);
     removed = true;
   }
 
   if (removed) {
-    if (endsWithVowel(s, len) || inSet(exc6, s, len)) len += 2; // add back -ικ
+    if (endsWithVowel(w) || exc6.has(w)) w += 'ικ';
   }
-  return len;
+  return w;
 }
 
 const exc7 = new Set<string>([
             "αναπ", "αποθ", "αποκ", "αποστ", "βουβ", "ξεθ", "ουλ", "πεθ", "πικρ", "ποτ", "σιχ",
             "χ"]);
 
-function rule7(s: string[], len: number): number {
-  if (len == 5 && endsWith(s, len, "αγαμε")) return len - 1;
+function rule7(w: string): string {
+  if (w.length == 5 && w.endsWith("αγαμε")) return w.slice(0, -1);
 
-  if (len > 7 && endsWith(s, len, "ηθηκαμε")) len -= 7;
-  else if (len > 6 && endsWith(s, len, "ουσαμε")) len -= 6;
-  else if (len > 5
-      && (endsWith(s, len, "αγαμε") || endsWith(s, len, "ησαμε") || endsWith(s, len, "ηκαμε")))
-    len -= 5;
+  if (w.length > 7 && w.endsWith("ηθηκαμε")) w = w.slice(0, -7);
+  else if (w.length > 6 && w.endsWith("ουσαμε")) w = w.slice(0, -6);
+  else if (w.length > 5
+      && (w.endsWith("αγαμε") || w.endsWith("ησαμε") || w.endsWith("ηκαμε")))
+    w = w.slice(0, -5);
 
-  if (len > 3 && endsWith(s, len, "αμε")) {
-    len -= 3;
-    if (inSet(exc7, s, len)) len += 2; // add back -αμ
+  if (w.length > 3 && w.endsWith("αμε")) {
+    w = w.slice(0, -3);
+    if (exc7.has(w)) w += 'αμ';
   }
 
-  return len;
+  return w;
 }
 
 const exc8a = new Set<string>(["τρ", "τσ"]);
@@ -299,47 +283,43 @@ const exc8b = new Set<string>([
             "χαμηλοδαπ",
             "ψηλοταβ"]);
 
-function rule8(s: string[], len: number): number {
+function rule8(w: string): string {
   let removed = false;
 
-  if (len > 8 && endsWith(s, len, "ιουντανε")) {
-    len -= 8;
+  if (w.length > 8 && w.endsWith("ιουντανε")) {
+    w = w.slice(0, -8);
     removed = true;
-  } else if (len > 7 && endsWith(s, len, "ιοντανε")
-      || endsWith(s, len, "ουντανε")
-      || endsWith(s, len, "ηθηκανε")) {
-    len -= 7;
+  } else if (w.length > 7 && w.endsWith("ιοντανε")
+      || w.endsWith("ουντανε")
+      || w.endsWith("ηθηκανε")) {
+    w = w.slice(0, -7);
     removed = true;
-  } else if (len > 6 && endsWith(s, len, "ιοτανε")
-      || endsWith(s, len, "οντανε")
-      || endsWith(s, len, "ουσανε")) {
-    len -= 6;
+  } else if (w.length > 6 && w.endsWith("ιοτανε")
+      || w.endsWith("οντανε")
+      || w.endsWith("ουσανε")) {
+    w = w.slice(0, -6);
     removed = true;
-  } else if (len > 5 && endsWith(s, len, "αγανε")
-      || endsWith(s, len, "ησανε")
-      || endsWith(s, len, "οτανε")
-      || endsWith(s, len, "ηκανε")) {
-    len -= 5;
+  } else if (w.length > 5 && w.endsWith("αγανε")
+      || w.endsWith("ησανε")
+      || w.endsWith("οτανε")
+      || w.endsWith("ηκανε")) {
+    w = w.slice(0, -5);
     removed = true;
   }
 
-  if (removed && inSet(exc8a, s, len)) {
+  if (removed && exc8a.has(w)) {
     // add -αγαν (we removed > 4 chars so it's safe)
-    len += 4;
-    s[len - 4] = 'α';
-    s[len - 3] = 'γ';
-    s[len - 2] = 'α';
-    s[len - 1] = 'ν';
+    w += 'αγαν';
   }
 
-  if (len > 3 && endsWith(s, len, "ανε")) {
-    len -= 3;
-    if (endsWithVowelNoY(s, len) || inSet(exc8b, s, len)) {
-      len += 2; // add back -αν
+  if (w.length > 3 && w.endsWith("ανε")) {
+    w = w.slice(0, -3);
+    if (endsWithVowelNoY(w) || exc8b.has(w)) {
+      w += 'αν';
     }
   }
 
-  return len;
+  return w;
 }
 
 const exc9 = new Set<string>([
@@ -347,136 +327,129 @@ const exc9 = new Set<string>([
             "μπορ", "νιφ", "παγ", "παρακαλ", "σερπ", "σκελ", "συρφ", "τοκ", "υ", "δ", "εμ",
             "θαρρ", "θ"]);
 
-function rule9(s: string[], len: number): number {
-  if (len > 5 && endsWith(s, len, "ησετε")) len -= 5;
+function rule9(w: string): string {
+  if (w.length > 5 && w.endsWith("ησετε")) w = w.slice(0, -5);
 
-  if (len > 3 && endsWith(s, len, "ετε")) {
-    len -= 3;
-    if (inSet(exc9, s, len)
-        || endsWithVowelNoY(s, len)
-        || endsWith(s, len, "οδ")
-        || endsWith(s, len, "αιρ")
-        || endsWith(s, len, "φορ")
-        || endsWith(s, len, "ταθ")
-        || endsWith(s, len, "διαθ")
-        || endsWith(s, len, "σχ")
-        || endsWith(s, len, "ενδ")
-        || endsWith(s, len, "ευρ")
-        || endsWith(s, len, "τιθ")
-        || endsWith(s, len, "υπερθ")
-        || endsWith(s, len, "ραθ")
-        || endsWith(s, len, "ενθ")
-        || endsWith(s, len, "ροθ")
-        || endsWith(s, len, "σθ")
-        || endsWith(s, len, "πυρ")
-        || endsWith(s, len, "αιν")
-        || endsWith(s, len, "συνδ")
-        || endsWith(s, len, "συν")
-        || endsWith(s, len, "συνθ")
-        || endsWith(s, len, "χωρ")
-        || endsWith(s, len, "πον")
-        || endsWith(s, len, "βρ")
-        || endsWith(s, len, "καθ")
-        || endsWith(s, len, "ευθ")
-        || endsWith(s, len, "εκθ")
-        || endsWith(s, len, "νετ")
-        || endsWith(s, len, "ρον")
-        || endsWith(s, len, "αρκ")
-        || endsWith(s, len, "βαρ")
-        || endsWith(s, len, "βολ")
-        || endsWith(s, len, "ωφελ")) {
-      len += 2; // add back -ετ
+  if (w.length > 3 && w.endsWith("ετε")) {
+    w = w.slice(0, -3);
+    if (exc9.has(w)
+        || endsWithVowelNoY(w)
+        || w.endsWith("οδ")
+        || w.endsWith("αιρ")
+        || w.endsWith("φορ")
+        || w.endsWith("ταθ")
+        || w.endsWith("διαθ")
+        || w.endsWith("σχ")
+        || w.endsWith("ενδ")
+        || w.endsWith("ευρ")
+        || w.endsWith("τιθ")
+        || w.endsWith("υπερθ")
+        || w.endsWith("ραθ")
+        || w.endsWith("ενθ")
+        || w.endsWith("ροθ")
+        || w.endsWith("σθ")
+        || w.endsWith("πυρ")
+        || w.endsWith("αιν")
+        || w.endsWith("συνδ")
+        || w.endsWith("συν")
+        || w.endsWith("συνθ")
+        || w.endsWith("χωρ")
+        || w.endsWith("πον")
+        || w.endsWith("βρ")
+        || w.endsWith("καθ")
+        || w.endsWith("ευθ")
+        || w.endsWith("εκθ")
+        || w.endsWith("νετ")
+        || w.endsWith("ρον")
+        || w.endsWith("αρκ")
+        || w.endsWith("βαρ")
+        || w.endsWith("βολ")
+        || w.endsWith("ωφελ")) {
+      w += 'ετ';
     }
   }
 
-  return len;
+  return w;
 }
 
-function rule10(s: string[], len: number): number {
-  if (len > 5 && (endsWith(s, len, "οντασ") || endsWith(s, len, "ωντασ"))) {
-    len -= 5;
-    if (len == 3 && endsWith(s, len, "αρχ")) {
-      len += 3; // add back *ντ
-      s[len - 3] = 'ο';
+function rule10(w: string): string {
+  if (w.length > 5 && (w.endsWith("οντασ") || w.endsWith("ωντασ"))) {
+    w = w.slice(0, -5);
+    if (w.length == 3 && w.endsWith("αρχ")) {
+      w += 'οντ';
     }
-    if (endsWith(s, len, "κρε")) {
-      len += 3; // add back *ντ
-      s[len - 3] = 'ω';
+    if (w.endsWith("κρε")) {
+      w += 'ωντ';
     }
   }
 
-  return len;
+  return w;
 }
 
-function rule11(s: string[], len: number): number {
-  if (len > 6 && endsWith(s, len, "ομαστε")) {
-    len -= 6;
-    if (len == 2 && endsWith(s, len, "ον")) {
-      len += 5; // add back -ομαστ
+function rule11(w: string): string {
+  if (w.length > 6 && w.endsWith("ομαστε")) {
+    w = w.slice(0, -6);
+    if (w.length == 2 && w.endsWith("ον")) {
+      w += 'ομαστ';
     }
-  } else if (len > 7 && endsWith(s, len, "ιομαστε")) {
-    len -= 7;
-    if (len == 2 && endsWith(s, len, "ον")) {
-      len += 5;
-      s[len - 5] = 'ο';
-      s[len - 4] = 'μ';
-      s[len - 3] = 'α';
-      s[len - 2] = 'σ';
-      s[len - 1] = 'τ';
+  } else if (w.length > 7 && w.endsWith("ιομαστε")) {
+    w = w.slice(0, -7);
+    if (w.length == 2 && w.endsWith("ον")) {
+      w += 'ομαστ';
     }
   }
-  return len;
+  return w;
 }
 
 const exc12a = new Set<string>(["π", "απ", "συμπ", "ασυμπ", "ακαταπ", "αμεταμφ"]);
 
 const exc12b = new Set<string>(["αλ", "αρ", "εκτελ", "ζ", "μ", "ξ", "παρακαλ", "αρ", "προ", "νισ"]);
 
-function rule12(s: string[], len: number): number {
-  if (len > 5 && endsWith(s, len, "ιεστε")) {
-    len -= 5;
-    if (inSet(exc12a, s, len)) len += 4; // add back -ιεστ
+function rule12(w: string): string {
+  if (w.length > 5 && w.endsWith("ιεστε")) {
+    w = w.slice(0, -5);
+    if (exc12a.has(w)) w += 'ιεστ';
   }
 
-  if (len > 4 && endsWith(s, len, "εστε")) {
-    len -= 4;
-    if (inSet(exc12b, s, len)) len += 3; // add back -εστ
+  if (w.length > 4 && w.endsWith("εστε")) {
+    w = w.slice(0, -4);
+    if (exc12b.has(w)) w += 'εστ';
   }
 
-  return len;
+  return w;
 }
 
 const exc13 = new Set<string>(["διαθ", "θ", "παρακαταθ", "προσθ", "συνθ"]);
 
-function rule13(s: string[], len: number): number {
-  if (len > 6 && endsWith(s, len, "ηθηκεσ")) {
-    len -= 6;
-  } else if (len > 5 && (endsWith(s, len, "ηθηκα") || endsWith(s, len, "ηθηκε"))) {
-    len -= 5;
+function rule13(w: string): string {
+  if (w.length > 6 && w.endsWith("ηθηκεσ")) {
+    w = w.slice(0, -6);
+  } else if (w.length > 5 && (w.endsWith("ηθηκα") || w.endsWith("ηθηκε"))) {
+    w = w.slice(0, -5);
   }
 
   let removed = false;
 
-  if (len > 4 && endsWith(s, len, "ηκεσ")) {
-    len -= 4;
+  if (w.length > 4 && w.endsWith("ηκεσ")) {
+    w = w.slice(0, -4);
     removed = true;
-  } else if (len > 3 && (endsWith(s, len, "ηκα") || endsWith(s, len, "ηκε"))) {
-    len -= 3;
+  } else if (w.length > 3 && (w.endsWith("ηκα") || w.endsWith("ηκε"))) {
+    w = w.slice(0, -3);
     removed = true;
   }
 
   if (removed
-      && (inSet(exc13, s, len)
-          || endsWith(s, len, "σκωλ")
-          || endsWith(s, len, "σκουλ")
-          || endsWith(s, len, "ναρθ")
-          || endsWith(s, len, "σφ")
-          || endsWith(s, len, "οθ")
-          || endsWith(s, len, "πιθ"))) {
-    len += 2; // add back the -ηκ
+      && (exc13.has(w)
+          || w.endsWith("σκωλ")
+          || w.endsWith("σκουλ")
+          || w.endsWith("ναρθ")
+          || w.endsWith("σφ")
+          || w.endsWith("οθ")
+          || w.endsWith("πιθ"))) {
+    w += 'ηκ';
   }
 
-  return len;
+  return w;
 }
 
 const exc14 = new Set<string>([
@@ -506,36 +479,36 @@ const exc14 = new Set<string>([
             "πλε",
             "τσα"]);
 
-function rule14(s: string[], len: number): number {
+function rule14(w: string): string {
   let removed = false;
 
-  if (len > 5 && endsWith(s, len, "ουσεσ")) {
-    len -= 5;
+  if (w.length > 5 && w.endsWith("ουσεσ")) {
+    w = w.slice(0, -5);
     removed = true;
-  } else if (len > 4 && (endsWith(s, len, "ουσα") || endsWith(s, len, "ουσε"))) {
-    len -= 4;
+  } else if (w.length > 4 && (w.endsWith("ουσα") || w.endsWith("ουσε"))) {
+    w = w.slice(0, -4);
     removed = true;
   }
 
   if (removed
-      && (inSet(exc14, s, len)
-          || endsWithVowel(s, len)
-          || endsWith(s, len, "ποδαρ")
-          || endsWith(s, len, "βλεπ")
-          || endsWith(s, len, "πανταχ")
-          || endsWith(s, len, "φρυδ")
-          || endsWith(s, len, "μαντιλ")
-          || endsWith(s, len, "μαλλ")
-          || endsWith(s, len, "κυματ")
-          || endsWith(s, len, "λαχ")
-          || endsWith(s, len, "ληγ")
-          || endsWith(s, len, "φαγ")
-          || endsWith(s, len, "ομ")
-          || endsWith(s, len, "πρωτ"))) {
-    len += 3; // add back -ουσ
+      && (exc14.has(w)
+          || endsWithVowel(w)
+          || w.endsWith("ποδαρ")
+          || w.endsWith("βλεπ")
+          || w.endsWith("πανταχ")
+          || w.endsWith("φρυδ")
+          || w.endsWith("μαντιλ")
+          || w.endsWith("μαλλ")
+          || w.endsWith("κυματ")
+          || w.endsWith("λαχ")
+          || w.endsWith("ληγ")
+          || w.endsWith("φαγ")
+          || w.endsWith("ομ")
+          || w.endsWith("πρωτ"))) {
+    w += 'ουσ';
   }
 
-  return len;
+  return w;
 }
 
 const exc15a = new Set<string>([
@@ -586,236 +559,229 @@ const exc15a = new Set<string>([
 
 const exc15b = new Set<string>(["ψοφ", "ναυλοχ"]);
 
-function rule15(s: string[], len: number): number {
+function rule15(w: string): string {
   let removed = false;
-  if (len > 4 && endsWith(s, len, "αγεσ")) {
-    len -= 4;
+  if (w.length > 4 && w.endsWith("αγεσ")) {
+    w = w.slice(0, -4);
     removed = true;
-  } else if (len > 3 && (endsWith(s, len, "αγα") || endsWith(s, len, "αγε"))) {
-    len -= 3;
+  } else if (w.length > 3 && (w.endsWith("αγα") || w.endsWith("αγε"))) {
+    w = w.slice(0, -3);
     removed = true;
   }
 
   if (removed) {
     const cond1 =
-        inSet(exc15a, s, len)
-            || endsWith(s, len, "οφ")
-            || endsWith(s, len, "πελ")
-            || endsWith(s, len, "χορτ")
-            || endsWith(s, len, "λλ")
-            || endsWith(s, len, "σφ")
-            || endsWith(s, len, "ρπ")
-            || endsWith(s, len, "φρ")
-            || endsWith(s, len, "πρ")
-            || endsWith(s, len, "λοχ")
-            || endsWith(s, len, "σμην");
+        exc15a.has(w)
+            || w.endsWith("οφ")
+            || w.endsWith("πελ")
+            || w.endsWith("χορτ")
+            || w.endsWith("λλ")
+            || w.endsWith("σφ")
+            || w.endsWith("ρπ")
+            || w.endsWith("φρ")
+            || w.endsWith("πρ")
+            || w.endsWith("λοχ")
+            || w.endsWith("σμην");
 
-    const cond2 = inSet(exc15b, s, len) || endsWith(s, len, "κολλ");
+    const cond2 = exc15b.has(w) || w.endsWith("κολλ");
 
-    if (cond1 && !cond2) len += 2; // add back -αγ
+    if (cond1 && !cond2) w += 'αγ';
   }
 
-  return len;
+  return w;
 }
 
 const exc16 = new Set<string>(["ν", "χερσον", "δωδεκαν", "ερημον", "μεγαλον", "επταν"]);
 
-function rule16(s: string[], len: number): number {
+function rule16(w: string): string {
   let removed = false;
-  if (len > 4 && endsWith(s, len, "ησου")) {
-    len -= 4;
+  if (w.length > 4 && w.endsWith("ησου")) {
+    w = w.slice(0, -4);
     removed = true;
-  } else if (len > 3 && (endsWith(s, len, "ησε") || endsWith(s, len, "ησα"))) {
-    len -= 3;
+  } else if (w.length > 3 && (w.endsWith("ησε") || w.endsWith("ησα"))) {
+    w = w.slice(0, -3);
     removed = true;
   }
 
-  if (removed && inSet(exc16, s, len)) len += 2; // add back -ησ
+  if (removed && exc16.has(w)) w += 'ησ';
 
-  return len;
+  return w;
 }
 
 const exc17 = new Set<string>([
             "ασβ", "σβ", "αχρ", "χρ", "απλ", "αειμν", "δυσχρ", "ευχρ", "κοινοχρ", "παλιμψ"]);
 
-function rule17(s: string[], len: number): number {
-  if (len > 4 && endsWith(s, len, "ηστε")) {
-    len -= 4;
-    if (inSet(exc17, s, len)) len += 3; // add back the -ηστ
+function rule17(w: string): string {
+  if (w.length > 4 && w.endsWith("ηστε")) {
+    w = w.slice(0, -4);
+    if (exc17.has(w)) w += 'ηστ';
   }
 
-  return len;
+  return w;
 }
 
 const exc18 = new Set<string>(["ν", "ρ", "σπι", "στραβομουτσ", "κακομουτσ", "εξων"]);
 
-function rule18(s: string[], len: number): number {
+function rule18(w: string): string {
   let removed = false;
 
-  if (len > 6 && (endsWith(s, len, "ησουνε") || endsWith(s, len, "ηθουνε"))) {
-    len -= 6;
+  if (w.length > 6 && (w.endsWith("ησουνε") || w.endsWith("ηθουνε"))) {
+    w = w.slice(0, -6);
     removed = true;
-  } else if (len > 4 && endsWith(s, len, "ουνε")) {
-    len -= 4;
+  } else if (w.length > 4 && w.endsWith("ουνε")) {
+    w = w.slice(0, -4);
     removed = true;
   }
 
-  if (removed && inSet(exc18, s, len)) {
-    len += 3;
-    s[len - 3] = 'ο';
-    s[len - 2] = 'υ';
-    s[len - 1] = 'ν';
+  if (removed && exc18.has(w)) {
+    w += 'ουν';
   }
-  return len;
+  return w;
 }
 
 const exc19 = new Set<string>(["παρασουσ", "φ", "χ", "ωριοπλ", "αζ", "αλλοσουσ", "ασουσ"]);
 
-function rule19(s: string[], len: number): number {
+function rule19(w: string): string {
   let removed = false;
 
-  if (len > 6 && (endsWith(s, len, "ησουμε") || endsWith(s, len, "ηθουμε"))) {
-    len -= 6;
+  if (w.length > 6 && (w.endsWith("ησουμε") || w.endsWith("ηθουμε"))) {
+    w = w.slice(0, -6);
     removed = true;
-  } else if (len > 4 && endsWith(s, len, "ουμε")) {
-    len -= 4;
+  } else if (w.length > 4 && w.endsWith("ουμε")) {
+    w = w.slice(0, -4);
     removed = true;
   }
 
-  if (removed && inSet(exc19, s, len)) {
-    len += 3;
-    s[len - 3] = 'ο';
-    s[len - 2] = 'υ';
-    s[len - 1] = 'μ';
+  if (removed && exc19.has(w)) {
+    w += 'ουμ';
   }
-  return len;
+  return w;
 }
 
-function rule20(s: string[], len: number): number {
-  if (len > 5 && (endsWith(s, len, "ματων") || endsWith(s, len, "ματοσ"))) len -= 3;
-  else if (len > 4 && endsWith(s, len, "ματα")) len -= 2;
-  return len;
+function rule20(w: string): string {
+  if (w.length > 5 && (w.endsWith("ματων") || w.endsWith("ματοσ"))) w = w.slice(0, -3);
+  else if (w.length > 4 && w.endsWith("ματα")) w = w.slice(0, -2);
+  return w;
 }
 
-function rule21(s: string[], len: number): number {
-  if (len > 9 && endsWith(s, len, "ιοντουσαν")) return len - 9;
+function rule21(w: string): string {
+  if (w.length > 9 && w.endsWith("ιοντουσαν")) return w.slice(0, -9);
 
-  if (len > 8
-      && (endsWith(s, len, "ιομασταν")
-          || endsWith(s, len, "ιοσασταν")
-          || endsWith(s, len, "ιουμαστε")
-          || endsWith(s, len, "οντουσαν"))) return len - 8;
+  if (w.length > 8
+      && (w.endsWith("ιομασταν")
+          || w.endsWith("ιοσασταν")
+          || w.endsWith("ιουμαστε")
+          || w.endsWith("οντουσαν"))) return w.slice(0, -8);
 
-  if (len > 7
-      && (endsWith(s, len, "ιεμαστε")
-          || endsWith(s, len, "ιεσαστε")
-          || endsWith(s, len, "ιομουνα")
-          || endsWith(s, len, "ιοσαστε")
-          || endsWith(s, len, "ιοσουνα")
-          || endsWith(s, len, "ιουνται")
-          || endsWith(s, len, "ιουνταν")
-          || endsWith(s, len, "ηθηκατε")
-          || endsWith(s, len, "ομασταν")
-          || endsWith(s, len, "οσασταν")
-          || endsWith(s, len, "ουμαστε"))) return len - 7;
+  if (w.length > 7
+      && (w.endsWith("ιεμαστε")
+          || w.endsWith("ιεσαστε")
+          || w.endsWith("ιομουνα")
+          || w.endsWith("ιοσαστε")
+          || w.endsWith("ιοσουνα")
+          || w.endsWith("ιουνται")
+          || w.endsWith("ιουνταν")
+          || w.endsWith("ηθηκατε")
+          || w.endsWith("ομασταν")
+          || w.endsWith("οσασταν")
+          || w.endsWith("ουμαστε"))) return w.slice(0, -7);
 
-  if (len > 6
-      && (endsWith(s, len, "ιομουν")
-          || endsWith(s, len, "ιονταν")
-          || endsWith(s, len, "ιοσουν")
-          || endsWith(s, len, "ηθειτε")
-          || endsWith(s, len, "ηθηκαν")
-          || endsWith(s, len, "ομουνα")
-          || endsWith(s, len, "οσαστε")
-          || endsWith(s, len, "οσουνα")
-          || endsWith(s, len, "ουνται")
-          || endsWith(s, len, "ουνταν")
-          || endsWith(s, len, "ουσατε"))) return len - 6;
+  if (w.length > 6
+      && (w.endsWith("ιομουν")
+          || w.endsWith("ιονταν")
+          || w.endsWith("ιοσουν")
+          || w.endsWith("ηθειτε")
+          || w.endsWith("ηθηκαν")
+          || w.endsWith("ομουνα")
+          || w.endsWith("οσαστε")
+          || w.endsWith("οσουνα")
+          || w.endsWith("ουνται")
+          || w.endsWith("ουνταν")
+          || w.endsWith("ουσατε"))) return w.slice(0, -6);
 
-  if (len > 5
-      && (endsWith(s, len, "αγατε")
-          || endsWith(s, len, "ιεμαι")
-          || endsWith(s, len, "ιεται")
-          || endsWith(s, len, "ιεσαι")
-          || endsWith(s, len, "ιοταν")
-          || endsWith(s, len, "ιουμα")
-          || endsWith(s, len, "ηθεισ")
-          || endsWith(s, len, "ηθουν")
-          || endsWith(s, len, "ηκατε")
-          || endsWith(s, len, "ησατε")
-          || endsWith(s, len, "ησουν")
-          || endsWith(s, len, "ομουν")
-          || endsWith(s, len, "ονται")
-          || endsWith(s, len, "ονταν")
-          || endsWith(s, len, "οσουν")
-          || endsWith(s, len, "ουμαι")
-          || endsWith(s, len, "ουσαν"))) return len - 5;
+  if (w.length > 5
+      && (w.endsWith("αγατε")
+          || w.endsWith("ιεμαι")
+          || w.endsWith("ιεται")
+          || w.endsWith("ιεσαι")
+          || w.endsWith("ιοταν")
+          || w.endsWith("ιουμα")
+          || w.endsWith("ηθεισ")
+          || w.endsWith("ηθουν")
+          || w.endsWith("ηκατε")
+          || w.endsWith("ησατε")
+          || w.endsWith("ησουν")
+          || w.endsWith("ομουν")
+          || w.endsWith("ονται")
+          || w.endsWith("ονταν")
+          || w.endsWith("οσουν")
+          || w.endsWith("ουμαι")
+          || w.endsWith("ουσαν"))) return w.slice(0, -5);
 
-  if (len > 4
-      && (endsWith(s, len, "αγαν")
-          || endsWith(s, len, "αμαι")
-          || endsWith(s, len, "ασαι")
-          || endsWith(s, len, "αται")
-          || endsWith(s, len, "ειτε")
-          || endsWith(s, len, "εσαι")
-          || endsWith(s, len, "εται")
-          || endsWith(s, len, "ηδεσ")
-          || endsWith(s, len, "ηδων")
-          || endsWith(s, len, "ηθει")
-          || endsWith(s, len, "ηκαν")
-          || endsWith(s, len, "ησαν")
-          || endsWith(s, len, "ησει")
-          || endsWith(s, len, "ησεσ")
-          || endsWith(s, len, "ομαι")
-          || endsWith(s, len, "οταν"))) return len - 4;
+  if (w.length > 4
+      && (w.endsWith("αγαν")
+          || w.endsWith("αμαι")
+          || w.endsWith("ασαι")
+          || w.endsWith("αται")
+          || w.endsWith("ειτε")
+          || w.endsWith("εσαι")
+          || w.endsWith("εται")
+          || w.endsWith("ηδεσ")
+          || w.endsWith("ηδων")
+          || w.endsWith("ηθει")
+          || w.endsWith("ηκαν")
+          || w.endsWith("ησαν")
+          || w.endsWith("ησει")
+          || w.endsWith("ησεσ")
+          || w.endsWith("ομαι")
+          || w.endsWith("οταν"))) return w.slice(0, -4);
 
-  if (len > 3
-      && (endsWith(s, len, "αει")
-          || endsWith(s, len, "εισ")
-          || endsWith(s, len, "ηθω")
-          || endsWith(s, len, "ησω")
-          || endsWith(s, len, "ουν")
-          || endsWith(s, len, "ουσ"))) return len - 3;
+  if (w.length > 3
+      && (w.endsWith("αει")
+          || w.endsWith("εισ")
+          || w.endsWith("ηθω")
+          || w.endsWith("ησω")
+          || w.endsWith("ουν")
+          || w.endsWith("ουσ"))) return w.slice(0, -3);
 
-  if (len > 2
-      && (endsWith(s, len, "αν")
-          || endsWith(s, len, "ασ")
-          || endsWith(s, len, "αω")
-          || endsWith(s, len, "ει")
-          || endsWith(s, len, "εσ")
-          || endsWith(s, len, "ησ")
-          || endsWith(s, len, "οι")
-          || endsWith(s, len, "οσ")
-          || endsWith(s, len, "ου")
-          || endsWith(s, len, "υσ")
-          || endsWith(s, len, "ων"))) return len - 2;
+  if (w.length > 2
+      && (w.endsWith("αν")
+          || w.endsWith("ασ")
+          || w.endsWith("αω")
+          || w.endsWith("ει")
+          || w.endsWith("εσ")
+          || w.endsWith("ησ")
+          || w.endsWith("οι")
+          || w.endsWith("οσ")
+          || w.endsWith("ου")
+          || w.endsWith("υσ")
+          || w.endsWith("ων"))) return w.slice(0, -2);
 
-  if (len > 1 && endsWithVowel(s, len)) return len - 1;
+  if (w.length > 1 && endsWithVowel(w)) return w.slice(0, -1);
 
-  return len;
+  return w;
 }
 
-function rule22(s: string[], len: number): number {
-  if (endsWith(s, len, "εστερ") || endsWith(s, len, "εστατ")) return len - 5;
+function rule22(w: string): string {
+  if (w.endsWith("εστερ") || w.endsWith("εστατ")) return w.slice(0, -5);
 
-  if (endsWith(s, len, "οτερ")
-      || endsWith(s, len, "οτατ")
-      || endsWith(s, len, "υτερ")
-      || endsWith(s, len, "υτατ")
-      || endsWith(s, len, "ωτερ")
-      || endsWith(s, len, "ωτατ")) return len - 4;
+  if (w.endsWith("οτερ")
+      || w.endsWith("οτατ")
+      || w.endsWith("υτερ")
+      || w.endsWith("υτατ")
+      || w.endsWith("ωτερ")
+      || w.endsWith("ωτατ")) return w.slice(0, -4);
 
-  return len;
+  return w;
 }
+
+const RULES = [rule0, rule1, rule2, rule3, rule4, rule5, rule6, rule7, rule8, rule9, rule10,
+  rule11, rule12, rule13, rule14, rule15, rule16, rule17, rule18, rule19, rule20];
 
 export function stemGreek(word: string): string {
-  const s = [...word];
-  let len = s.length;
-  if (len < 4) return word;
-  const origLen = len;
-  const rules = [rule0, rule1, rule2, rule3, rule4, rule5, rule6, rule7, rule8, rule9, rule10,
-    rule11, rule12, rule13, rule14, rule15, rule16, rule17, rule18, rule19, rule20];
-  for (const r of rules) len = r(s, len);
-  if (len === origLen) len = rule21(s, len);
-  return s.slice(0, rule22(s, len)).join('');
+  if (word.length < 4) return word;
+  let w = word;
+  for (const r of RULES) w = r(w);
+  if (w.length === word.length) w = rule21(w);
+  return rule22(w);
 }

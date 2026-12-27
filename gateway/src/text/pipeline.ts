@@ -1,6 +1,6 @@
 import { adjacentJoins, compoundForms, normalizeIdentifier } from './compound.js';
 import { STOPWORDS, fold, isGreekWord, parts, words } from './fold.js';
-import { greeklish, greeklishKey } from './greeklish.js';
+import { greeklish } from './greeklish.js';
 import { stemGreek } from './stemmer.js';
 
 export type Mode = 'index' | 'query';
@@ -26,6 +26,16 @@ const partsJoin = (w: string) => parts(w).join('');
 const NEG_TRIGGER = new Set(['χωρισ', 'choris', 'xoris', 'horis']);
 
 export const stemToken = (t: string): string => (isGreekWord(t) ? stemGreek(t) : t);
+
+/**
+ * Greeklish key for the recall channel: phonetic canon of the Greek stem, one trailing vowel
+ * dropped (length >= 5), so `αντηλιακή`, `antiliaki` and `antiliako` all land on `adiliak`.
+ * Same function at index and query time. Queries run it with prefix search.
+ */
+export function greeklishKey(token: string): string {
+  const g = greeklish(stemToken(token));
+  return g.length >= 5 ? g.replace(/[aeiou]$/, '') : g;
+}
 
 function negations(tokens: string[]): { phrases: string[]; negated: string[]; consumed: Set<number> } {
   const phrases = new Set<string>();

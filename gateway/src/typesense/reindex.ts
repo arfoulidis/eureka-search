@@ -58,21 +58,3 @@ export async function finishReindex(ts: Typesense, tenant: string, collection: s
   if (old && old !== collection) await ts.dropCollection(old);
   return { collection, count: indexed, previous: old };
 }
-
-/** Whole flow in one call (used by tests and small catalogs). */
-export async function reindexProducts(
-  ts: Typesense,
-  tenant: string,
-  batches: AsyncIterable<object[]> | Iterable<object[]>,
-  expected?: number,
-) {
-  const next = await startReindex(ts, tenant);
-  try {
-    let count = 0;
-    for await (const b of batches) count += await ts.importDocs(next, b);
-    return await finishReindex(ts, tenant, next, expected ?? count);
-  } catch (e) {
-    await abortReindex(ts, next).catch(() => undefined);
-    throw e;
-  }
-}

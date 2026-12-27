@@ -46,11 +46,4 @@ final class State
             wc_get_logger()->error($message, ['source' => 'eureka-search']);
         }
     }
-
-    public static function info(string $message): void
-    {
-        if (function_exists('wc_get_logger')) {
-            wc_get_logger()->info($message, ['source' => 'eureka-search']);
-        }
-    }
 }

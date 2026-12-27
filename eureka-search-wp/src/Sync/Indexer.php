@@ -124,25 +124,12 @@ final class Indexer
             $skipped = 0;
             $done = 0;
             foreach (array_chunk($ids, max(1, $batch)) as $chunk) {
-                if (function_exists('_prime_post_caches')) {
-                    _prime_post_caches($chunk, true, true);
-                }
-                $docs = [];
-                foreach ($chunk as $id) {
-                    $p = wc_get_product($id) ?: null;
-                    if ($this->extractor->isIndexable($p)) {
-                        $docs[] = $this->extractor->extract($p);
-                    } else {
-                        $skipped++;
-                    }
-                }
-                $count += $dryRun ? count($docs) : $this->gateway->ingest($docs, $collection);
+                $r = $this->indexChunk($chunk, $collection, $dryRun);
+                $count += $r['indexed'];
+                $skipped += $r['skipped'];
                 $done += count($chunk);
                 if ($progress) {
                     $progress($done, count($ids));
-                }
-                if (function_exists('wp_cache_flush_runtime')) {
-                    wp_cache_flush_runtime(); // keep long CLI runs flat on memory
                 }
             }
             $result = ['indexed' => $count, 'skipped' => $skipped, 'dry_run' => $dryRun];
@@ -202,25 +189,10 @@ final class Indexer
         try {
             $chunk = $this->indexableIdsAfter((int) $state['last_id'], $batch);
             if ($chunk) {
-                if (function_exists('_prime_post_caches')) {
-                    _prime_post_caches($chunk, true, true);
-                }
-                $docs = [];
-                foreach ($chunk as $id) {
-                    $p = wc_get_product($id) ?: null;
-                    if ($this->extractor->isIndexable($p)) {
-                        $docs[] = $this->extractor->extract($p);
-                    } else {
-                        $state['skipped']++;
-                    }
-                }
-                if ($docs) {
-                    $state['indexed'] += $this->gateway->ingest($docs, $collection);
-                }
+                $r = $this->indexChunk($chunk, $collection);
+                $state['indexed'] += $r['indexed'];
+                $state['skipped'] += $r['skipped'];
                 $state['last_id'] = (int) end($chunk);
-                if (function_exists('wp_cache_flush_runtime')) {
-                    wp_cache_flush_runtime();
-                }
             }
 
             if (count($chunk) === $batch) {
@@ -251,5 +223,28 @@ final class Indexer
             State::error('reindex: ' . $e->getMessage());
             throw $e;
         }
+    }
+
+    /** @param int[] $chunk @return array{indexed:int, skipped:int} */
+    private function indexChunk(array $chunk, ?string $collection, bool $dryRun = false): array
+    {
+        if (function_exists('_prime_post_caches')) {
+            _prime_post_caches($chunk, true, true);
+        }
+        $docs = [];
+        $skipped = 0;
+        foreach ($chunk as $id) {
+            $p = wc_get_product($id) ?: null;
+            if ($this->extractor->isIndexable($p)) {
+                $docs[] = $this->extractor->extract($p);
+            } else {
+                $skipped++;
+            }
+        }
+        $indexed = $dryRun ? count($docs) : ($docs ? $this->gateway->ingest($docs, $collection) : 0);
+        if (function_exists('wp_cache_flush_runtime')) {
+            wp_cache_flush_runtime(); // keep long CLI runs flat on memory
+        }
+        return ['indexed' => $indexed, 'skipped' => $skipped];
     }
 }

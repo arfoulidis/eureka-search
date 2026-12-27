@@ -321,8 +321,8 @@ final class Hooks
                 } else {
                     $gw->patch($id, $this->extractor->extractPatch($p));
                 }
-            } catch (GatewayException $e) {
-                if ($e->isNotFound()) {
+            } catch (\RuntimeException $e) {
+                if ((int) $e->getCode() === 404) {
                     $this->dirty([$id]); // not indexed yet: full upsert
                     continue;
                 }
