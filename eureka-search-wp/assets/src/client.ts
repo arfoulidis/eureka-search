@@ -6,8 +6,10 @@ export interface SearchOptions {
   perPage?: number;
   filterBy?: string;
   sort?: SortKey;
+  lang?: string;
   taxonomies?: boolean;
   facets?: boolean;
+  fallback?: boolean;
 }
 
 interface CacheEntry {
@@ -17,6 +19,8 @@ interface CacheEntry {
 
 const CACHE_TTL_MS = 30_000;
 const CACHE_MAX = 40;
+const RECENT_KEY = 'es_recent_searches';
+const RECENT_MAX = 5;
 
 export class SearchClient {
   private controllers = new Map<string, AbortController>();
@@ -27,18 +31,22 @@ export class SearchClient {
     private readonly baseUrl: string,
     private readonly publicKey: string,
     private readonly timeoutMs = 1500,
+    private readonly lang?: string,
   ) {}
 
   async search(slot: string, opts: SearchOptions): Promise<SearchResponse> {
     const params = new URLSearchParams();
     params.set('q', opts.q);
     params.set('key', this.publicKey);
+    const lang = opts.lang ?? this.lang;
+    if (lang) params.set('lang', lang);
     if (opts.page && opts.page > 1) params.set('page', String(opts.page));
     if (opts.perPage !== undefined) params.set('per_page', String(opts.perPage));
     if (opts.filterBy) params.set('filter_by', opts.filterBy);
     if (opts.sort && opts.sort !== 'relevance') params.set('sort', opts.sort);
     if (opts.taxonomies) params.set('taxonomies', '1');
     if (opts.facets) params.set('facets', '1');
+    if (opts.fallback) params.set('fallback', '1');
 
     const url = `${this.baseUrl.replace(/\/+$/, '')}/v1/search?${params.toString()}`;
     const now = Date.now();
@@ -79,7 +87,14 @@ export class SearchClient {
     }
   }
 
-  trackEvent(ev: { type: 'search' | 'click' | 'zero_result' | 'reformulation'; q: string; found?: number; product_id?: string; position?: number }): void {
+  trackEvent(ev: {
+    type: 'search' | 'click' | 'zero_result' | 'reformulation';
+    q: string;
+    found?: number;
+    native_found?: number;
+    product_id?: string;
+    position?: number;
+  }): void {
     if (!ev.q.trim()) return;
     const url = `${this.baseUrl.replace(/\/+$/, '')}/v1/events`;
     const body = JSON.stringify({ key: this.publicKey, token: this.ephemeralToken, ...ev });
@@ -92,6 +107,62 @@ export class SearchClient {
     } catch {
       // telemetry never throws
     }
+  }
+}
+
+/** Add a simple WooCommerce product via `?wc-ajax=add_to_cart` and refresh theme mini-cart fragments. */
+export async function wcAddToCart(ajaxUrl: string, productId: string): Promise<boolean> {
+  const endpoint = ajaxUrl.replace('%%endpoint%%', 'add_to_cart');
+  const body = new URLSearchParams({ product_id: productId, quantity: '1' });
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+    body: body.toString(),
+  });
+  if (!res.ok) return false;
+  const data = (await res.json().catch(() => ({}))) as { error?: boolean; product_url?: string };
+  if (data.error) return false;
+  const jq = (window as unknown as { jQuery?: (el: Document | HTMLElement) => { trigger?: (ev: string) => void } }).jQuery;
+  if (typeof jq === 'function') {
+    try {
+      jq(document.body).trigger?.('wc_fragment_refresh');
+    } catch {
+      // ignore
+    }
+  }
+  return true;
+}
+
+export function getRecentSearches(): string[] {
+  try {
+    const raw = window.localStorage?.getItem(RECENT_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentSearch(q: string): void {
+  const clean = q.trim().slice(0, 80);
+  if (clean.length < 2) return;
+  try {
+    const prev = getRecentSearches().filter((x) => x.toLowerCase() !== clean.toLowerCase());
+    window.localStorage?.setItem(RECENT_KEY, JSON.stringify([clean, ...prev].slice(0, RECENT_MAX)));
+  } catch {
+    // ignore storage disabled / quota errors
+  }
+}
+
+export function removeRecentSearch(q: string): void {
+  try {
+    const next = getRecentSearches().filter((x) => x !== q);
+    if (next.length) window.localStorage?.setItem(RECENT_KEY, JSON.stringify(next));
+    else window.localStorage?.removeItem(RECENT_KEY);
+  } catch {
+    // ignore
   }
 }
 

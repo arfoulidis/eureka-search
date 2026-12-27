@@ -148,10 +148,10 @@ const exc6 = new Set<string>([
 
 function rule6(w: string): string {
   let removed = false;
-  if (w.length > 3 && (w.endsWith("ικα") || w.endsWith("ικο"))) {
+  if (w.length > 3 && (w.endsWith("ικα") || w.endsWith("ικο") || w.endsWith("ικη"))) {
     w = w.slice(0, -3);
     removed = true;
-  } else if (w.length > 4 && (w.endsWith("ικου") || w.endsWith("ικων"))) {
+  } else if (w.length > 4 && (w.endsWith("ικου") || w.endsWith("ικων") || w.endsWith("ικησ"))) {
     w = w.slice(0, -4);
     removed = true;
   }
@@ -659,8 +659,8 @@ function rule19(w: string): string {
 }
 
 function rule20(w: string): string {
-  if (w.length > 5 && (w.endsWith("ματων") || w.endsWith("ματοσ"))) w = w.slice(0, -3);
-  else if (w.length > 4 && w.endsWith("ματα")) w = w.slice(0, -2);
+  if (w.length > 5 && (w.endsWith("ματων") || w.endsWith("ματοσ"))) w = w.slice(0, -4);
+  else if (w.length > 4 && w.endsWith("ματα")) w = w.slice(0, -3);
   return w;
 }
 

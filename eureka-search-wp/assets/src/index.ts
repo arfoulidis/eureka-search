@@ -11,7 +11,7 @@ declare global {
 
 export function boot(cfg: EurekaConfig | undefined = window.EurekaSearchConfig): void {
   if (!cfg || !cfg.gatewayUrl || !cfg.publicKey) return;
-  const client = new SearchClient(cfg.gatewayUrl, cfg.publicKey, cfg.timeoutMs || 1500);
+  const client = new SearchClient(cfg.gatewayUrl, cfg.publicKey, cfg.timeoutMs || 1500, cfg.lang);
   if (cfg.shadowMode) {
     const q = cfg.initialQuery?.trim();
     if (q) {
@@ -19,7 +19,12 @@ export function boot(cfg: EurekaConfig | undefined = window.EurekaSearchConfig):
         .search('shadow', { q, perPage: 10 })
         .then((res) => {
           if (cfg.analyticsEnabled !== false) {
-            client.trackEvent({ type: 'search', q: res.q || q, found: res.found });
+            client.trackEvent({
+              type: 'search',
+              q: res.q || q,
+              found: res.found,
+              ...(cfg.nativeFound !== undefined && { native_found: cfg.nativeFound }),
+            });
           }
         })
         .catch(() => undefined);

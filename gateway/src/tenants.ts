@@ -1,16 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
-import type { PinRule, RedirectRule, SynonymRule } from './rules.js';
+import type { BoostRule, HideRule, PinRule, RedirectRule, SynonymRule } from './rules.js';
 
 export interface Tenant {
   id: string; // [a-z0-9_]+
   publicToken: string; // read-only, browser-safe, Origin-restricted
-  ingestKey: string; // server-to-server only
+  ingestKey: string; // server-to-server only (write/reindex)
+  dashboardKey?: string; // read-only analytics + merchandising rules only (no ingest/delete/reindex)
   origins: string[]; // allowed Origins for the public token
   active: boolean;
   synonyms?: SynonymRule[];
   redirects?: RedirectRule[];
   pins?: PinRule[];
+  hides?: HideRule[];
+  boosts?: BoostRule[];
   popularQueries?: string[];
   sensitivePatterns?: string[];
 }
@@ -39,5 +42,8 @@ export class TenantRegistry {
   }
   byIngestKey(key: string | undefined): Tenant | undefined {
     return key ? this.all().find((t) => same(t.ingestKey, key)) : undefined;
+  }
+  byDashboardKey(key: string | undefined): Tenant | undefined {
+    return key ? this.all().find((t) => Boolean(t.dashboardKey) && same(t.dashboardKey!, key)) : undefined;
   }
 }

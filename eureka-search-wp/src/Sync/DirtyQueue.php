@@ -137,7 +137,7 @@ final class DirtyQueue
         $done = [];
         if ($docs) {
             try {
-                $this->gateway->ingest(array_values($docs));
+                $this->gateway->ingest(TranslatePress::expandDocuments(array_values($docs)));
                 $done = array_keys($docs);
             } catch (\RuntimeException $e) {
                 if ($this->isOutage($e)) {
@@ -153,7 +153,7 @@ final class DirtyQueue
                     // one document rejected the whole import: isolate it
                     foreach ($docs as $id => $doc) {
                         try {
-                            $this->gateway->ingest([$doc]);
+                            $this->gateway->ingest(TranslatePress::expandDocuments([$doc]));
                             $done[] = $id;
                         } catch (\RuntimeException $e2) {
                             if ($this->isOutage($e2)) {
@@ -179,7 +179,11 @@ final class DirtyQueue
         }
         if ($deletes) {
             try {
-                $this->gateway->deleteMany($deletes);
+                $deleteDocIds = [];
+                foreach ($deletes as $delId) {
+                    array_push($deleteDocIds, ...TranslatePress::allDocIds($delId));
+                }
+                $this->gateway->deleteMany($deleteDocIds);
                 array_push($done, ...$deletes);
                 $out['deleted'] = count($deletes);
             } catch (\RuntimeException $e) {
@@ -188,6 +192,13 @@ final class DirtyQueue
             }
         }
         $out['upserted'] = count($done) - $out['deleted'];
+        if ($done) {
+            try {
+                (new DriftDetector($this->store))->touch($done);
+            } catch (\Throwable) {
+                // fingerprint table may not exist in unit tests
+            }
+        }
 
         // poison rows: count attempts, drop after MAX_ATTEMPTS
         $drop = array_values(array_filter($bad, static fn ($id) => ($attempts[$id] ?? 0) + 1 >= self::MAX_ATTEMPTS));

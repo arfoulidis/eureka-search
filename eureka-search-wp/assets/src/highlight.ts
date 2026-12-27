@@ -7,7 +7,11 @@ export function foldGreek(s: string): string {
 
 function greeklishCanon(foldedToken: string): string {
   const g = greeklish(foldedToken);
-  return g.length >= 5 ? g.replace(/[aeiou]$/, '') : g;
+  if (g.length >= 5) {
+    const stripped = g.replace(/[aeiou]+$/, '');
+    if (stripped.length >= 3) return stripped;
+  }
+  return g;
 }
 
 /** Accent/case/Greeklish-insensitive highlight returning safe DOM nodes (never innerHTML). */
@@ -121,7 +125,7 @@ export function formatPrice(price: number, symbol: string, pos: string): string 
 
 const quote = (v: string) => '`' + v.replace(/`/g, '') + '`';
 
-export function buildFilterBy(state: FilterState): string {
+export function buildFilterBy(state: FilterState, variationAttributes?: string[]): string {
   const parts: string[] = [];
   if (state.categories.length) {
     parts.push(`facet_categories:[${state.categories.map(quote).join(',')}]`);
@@ -129,7 +133,18 @@ export function buildFilterBy(state: FilterState): string {
   if (state.brands.length) {
     parts.push(`facet_brand:[${state.brands.map(quote).join(',')}]`);
   }
-  if (state.inStock) parts.push('in_stock:=true');
+  const varSet = new Set(variationAttributes ?? []);
+  const varClauses: string[] = [];
+  const attrClauses: string[] = [];
+  for (const [key, vals] of Object.entries(state.attributes)) {
+    if (!vals.length || !/^[\p{L}\p{N}_-]+$/u.test(key)) continue;
+    if (varSet.has(key)) {
+      varClauses.push(`${key}:[${vals.map(quote).join(',')}]`);
+    } else {
+      attrClauses.push(`facet_attributes.${key}:[${vals.map(quote).join(',')}]`);
+    }
+  }
+  if (state.inStock && !varClauses.length) parts.push('in_stock:=true');
   if (state.onSale) parts.push('on_sale:=true');
   if (state.minPrice !== undefined && Number.isFinite(state.minPrice)) {
     parts.push(`price:>=${state.minPrice}`);
@@ -137,17 +152,17 @@ export function buildFilterBy(state: FilterState): string {
   if (state.maxPrice !== undefined && Number.isFinite(state.maxPrice)) {
     parts.push(`price:<=${state.maxPrice}`);
   }
-  for (const [key, vals] of Object.entries(state.attributes)) {
-    if (vals.length && /^[\p{L}\p{N}_-]+$/u.test(key)) {
-      parts.push(`facet_attributes.${key}:[${vals.map(quote).join(',')}]`);
-    }
+  parts.push(...attrClauses);
+  if (varClauses.length) {
+    if (state.inStock) varClauses.push('in_stock:=true');
+    parts.push(`variants.{${varClauses.join(' && ')}}`);
   }
   return parts.join(' && ');
 }
 
-const SORTS = new Set<SortKey>(['relevance', 'price_asc', 'price_desc', 'newest']);
+const SORTS = new Set<SortKey>(['relevance', 'price_asc', 'price_desc', 'newest', 'rating_desc', 'popular']);
 
-export function parseUrlState(search: string, fallbackQuery = ''): FilterState {
+export function parseUrlState(search: string, fallbackQuery = '', defaultSort: SortKey = 'relevance'): FilterState {
   const p = new URLSearchParams(search);
   const attributes: Record<string, string[]> = {};
   for (const [k, v] of p.entries()) {
@@ -172,7 +187,7 @@ export function parseUrlState(search: string, fallbackQuery = ''): FilterState {
     onSale: p.get('on_sale') === '1',
     minPrice,
     maxPrice,
-    sort: sortRaw && SORTS.has(sortRaw) ? sortRaw : 'relevance',
+    sort: sortRaw && SORTS.has(sortRaw) ? sortRaw : defaultSort,
     page: Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1,
   };
 }

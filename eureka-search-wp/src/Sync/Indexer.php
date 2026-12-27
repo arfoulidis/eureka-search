@@ -82,22 +82,40 @@ final class Indexer
         }
     }
 
-    /** @return array{local:int, remote:int, missing:int, orphans:int} */
+    /** @return array{local:int, remote:int, missing:int, orphans:int, drifted?:int} */
     public function reconcile(): array
     {
         if (State::reindexing()) {
             return ['local' => 0, 'remote' => 0, 'missing' => 0, 'orphans' => 0, 'skipped' => 'reindexing'];
         }
-        $local = $this->indexableIds();
-        $remote = array_map('intval', $this->gateway->ids());
-        $missing = array_values(array_diff($local, $remote));
-        $orphans = array_values(array_diff($remote, $local));
-        $this->store->push($missing);
+        $localProductIds = $this->indexableIds();
+        $expectedDocIds = [];
+        foreach ($localProductIds as $pid) {
+            foreach (TranslatePress::allDocIds($pid) as $docId) {
+                $expectedDocIds[] = $docId;
+            }
+        }
+        $remote = $this->gateway->ids();
+        $missingDocIds = array_values(array_diff($expectedDocIds, $remote));
+        $orphans = array_values(array_diff($remote, $expectedDocIds));
+        // Convert doc IDs (`123` or `123:en_US`) back to WC product IDs for the queue
+        $missingProducts = array_values(array_unique(array_map(
+            static fn (string $docId) => (int) explode(':', $docId, 2)[0],
+            $missingDocIds
+        )));
+        $this->store->push($missingProducts);
         if ($orphans) {
             $this->gateway->deleteMany($orphans);
         }
+        $drifted = 0;
+        try {
+            $delta = (new DriftDetector($this->store))->scan(true);
+            $drifted = (int) ($delta['drifted'] ?? 0);
+        } catch (\Throwable) {
+            // fingerprint table optional in isolated tests
+        }
         (new TaxonomySync($this->gateway))->push();
-        $r = ['local' => count($local), 'remote' => count($remote), 'missing' => count($missing), 'orphans' => count($orphans)];
+        $r = ['local' => count($expectedDocIds), 'remote' => count($remote), 'missing' => count($missingProducts), 'orphans' => count($orphans), 'drifted' => $drifted];
         State::record('last_reconcile', $r);
         return $r;
     }
@@ -233,15 +251,25 @@ final class Indexer
         }
         $docs = [];
         $skipped = 0;
+        $indexedProductIds = [];
         foreach ($chunk as $id) {
             $p = wc_get_product($id) ?: null;
             if ($this->extractor->isIndexable($p)) {
                 $docs[] = $this->extractor->extract($p);
+                $indexedProductIds[] = $id;
             } else {
                 $skipped++;
             }
         }
-        $indexed = $dryRun ? count($docs) : ($docs ? $this->gateway->ingest($docs, $collection) : 0);
+        $expanded = TranslatePress::expandDocuments($docs);
+        $indexed = $dryRun ? count($expanded) : ($expanded ? $this->gateway->ingest($expanded, $collection) : 0);
+        if (!$dryRun && $indexedProductIds) {
+            try {
+                (new DriftDetector($this->store))->touch($indexedProductIds);
+            } catch (\Throwable) {
+                // ignore when table absent
+            }
+        }
         if (function_exists('wp_cache_flush_runtime')) {
             wp_cache_flush_runtime(); // keep long CLI runs flat on memory
         }

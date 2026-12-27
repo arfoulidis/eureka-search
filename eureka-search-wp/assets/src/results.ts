@@ -1,19 +1,23 @@
-import { SearchClient } from './client';
-import { buildFilterBy, parseUrlState, serializeUrlState } from './highlight';
+import { saveRecentSearch, SearchClient } from './client';
+import { buildFilterBy, foldGreek, parseUrlState, serializeUrlState } from './highlight';
 import { announcePolite, CLOSE_PATH, el, MIC_PATH, renderBanner, renderProductCard, SEARCH_PATH, svgIcon } from './render';
 import type { EurekaConfig, FacetGroup, FilterState, SearchResponse, SortKey } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
 
 const PER_PAGE = 24;
 const MAX_QUERY_DEPTH = 250;
+const FACET_INITIAL_VISIBLE = 8;
 
 export function initResults(cfg: EurekaConfig, client: SearchClient): void {
   const mount = document.querySelector<HTMLElement>(cfg.resultsMount || '#eureka-search-results');
   if (!mount) return;
 
-  let state: FilterState = parseUrlState(window.location.search, mount.dataset.query ?? '');
+  const defaultSort = cfg.defaultSort ?? 'relevance';
+  let state: FilterState = parseUrlState(window.location.search, mount.dataset.query ?? '', defaultSort);
   let hasLoadedOnce = false;
   let shellMounted = false;
+  const expandedFacets = new Set<string>();
+  const facetQueries = new Map<string, string>();
 
   const fallbackRedirect = () => {
     const u = new URL(window.location.href);
@@ -33,10 +37,35 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     void load();
   };
 
+  const hasActiveFilters = () =>
+    state.categories.length > 0 ||
+    state.brands.length > 0 ||
+    Object.keys(state.attributes).length > 0 ||
+    state.inStock ||
+    state.onSale ||
+    state.minPrice !== undefined ||
+    state.maxPrice !== undefined;
+
+  const clearAllFilters = () =>
+    updateState({
+      categories: [],
+      brands: [],
+      attributes: {},
+      inStock: false,
+      onSale: false,
+      minPrice: undefined,
+      maxPrice: undefined,
+      page: 1,
+    });
+
   const facetLabel = (field: string): string => {
     if (field === 'facet_categories') return cfg.i18n.categories;
     if (field === 'facet_brand') return cfg.i18n.brands;
-    const raw = field.replace(/^facet_attributes\./, '').replace(/[_-]+/g, ' ');
+    const rawKey = field.replace(/^facet_attributes\./, '');
+    if (cfg.attributeLabels && cfg.attributeLabels[rawKey]) {
+      return cfg.attributeLabels[rawKey]!;
+    }
+    const raw = rawKey.replace(/[_-]+/g, ' ');
     return raw.charAt(0).toUpperCase() + raw.slice(1);
   };
 
@@ -67,12 +96,26 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     const priceFacet = facets.find((f) => f.field === 'price' && f.stats);
     if (priceFacet?.stats) {
       const sMin = Math.floor(priceFacet.stats.min ?? 0);
-      const sMax = Math.ceil(priceFacet.stats.max ?? 1000);
+      const sMax = Math.max(sMin, Math.ceil(priceFacet.stats.max ?? 1000));
+      const curMin = state.minPrice ?? sMin;
+      const curMax = state.maxPrice ?? sMax;
       const minIn = el('input', { type: 'number', class: 'es-price-in', placeholder: String(sMin), 'aria-label': cfg.i18n.minPrice, value: state.minPrice ?? '' });
       const maxIn = el('input', { type: 'number', class: 'es-price-in', placeholder: String(sMax), 'aria-label': cfg.i18n.maxPrice, value: state.maxPrice ?? '' });
-      const range = el('input', { type: 'range', class: 'es-price-range', min: String(sMin), max: String(Math.max(sMin, sMax)), value: String(state.maxPrice ?? sMax), 'aria-label': cfg.i18n.maxPrice });
-      range.addEventListener('input', () => { maxIn.value = range.value; });
-      range.addEventListener('change', () => updateState({ maxPrice: Number(range.value), page: 1 }));
+      const minRange = el('input', { type: 'range', class: 'es-price-range es-price-range-min', min: String(sMin), max: String(sMax), value: String(Math.min(curMin, curMax)), 'aria-label': cfg.i18n.minPrice });
+      const maxRange = el('input', { type: 'range', class: 'es-price-range es-price-range-max', min: String(sMin), max: String(sMax), value: String(Math.max(curMin, curMax)), 'aria-label': cfg.i18n.maxPrice });
+
+      minRange.addEventListener('input', () => {
+        const v = Math.min(Number(minRange.value), Number(maxRange.value));
+        minRange.value = String(v);
+        minIn.value = String(v);
+      });
+      minRange.addEventListener('change', () => updateState({ minPrice: Number(minRange.value), page: 1 }));
+      maxRange.addEventListener('input', () => {
+        const v = Math.max(Number(maxRange.value), Number(minRange.value));
+        maxRange.value = String(v);
+        maxIn.value = String(v);
+      });
+      maxRange.addEventListener('change', () => updateState({ maxPrice: Number(maxRange.value), page: 1 }));
 
       const applyPrice = () => {
         const minPrice = minIn.value !== '' ? Number(minIn.value) : undefined;
@@ -88,7 +131,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
           { class: 'es-facet-group' },
           el('legend', null, `${cfg.i18n.price} (${cfg.currencySymbol})`),
           el('div', { class: 'es-price-row' }, minIn, el('span', null, '–'), maxIn, applyBtn),
-          range,
+          el('div', { class: 'es-price-sliders' }, minRange, maxRange),
         ),
       );
     }
@@ -97,30 +140,73 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
       if (fg.field === 'in_stock' || fg.field === 'on_sale' || fg.field === 'price' || !fg.counts.length) continue;
       const fs = el('fieldset', { class: 'es-facet-group' }, el('legend', null, facetLabel(fg.field)));
       const attrKey = fg.field.startsWith('facet_attributes.') ? fg.field.slice('facet_attributes.'.length) : null;
+      const listHost = el('div', { class: 'es-facet-options' });
 
-      for (const c of fg.counts.slice(0, 12)) {
-        const selected = fg.field === 'facet_categories'
-          ? state.categories.includes(c.value)
-          : fg.field === 'facet_brand'
-            ? state.brands.includes(c.value)
-            : Boolean(attrKey && state.attributes[attrKey]?.includes(c.value));
+      const renderOptions = () => {
+        listHost.replaceChildren();
+        const fq = foldGreek((facetQueries.get(fg.field) ?? '').trim());
+        const filtered = fq ? fg.counts.filter((c) => foldGreek(c.value).includes(fq)) : fg.counts;
+        const expanded = expandedFacets.has(fg.field) || Boolean(fq);
+        const visible = expanded ? filtered : filtered.slice(0, FACET_INITIAL_VISIBLE);
 
-        const cb = el('input', { type: 'checkbox', checked: selected, 'data-facet-id': `${fg.field}:${c.value}` });
-        cb.addEventListener('change', () => {
-          if (fg.field === 'facet_categories') {
-            updateState({ categories: toggleArr(state.categories, c.value), page: 1 });
-          } else if (fg.field === 'facet_brand') {
-            updateState({ brands: toggleArr(state.brands, c.value), page: 1 });
-          } else if (attrKey) {
-            const next = toggleArr(state.attributes[attrKey] ?? [], c.value);
-            const attrs = { ...state.attributes };
-            if (next.length) attrs[attrKey] = next;
-            else delete attrs[attrKey];
-            updateState({ attributes: attrs, page: 1 });
-          }
+        for (const c of visible) {
+          const selected = fg.field === 'facet_categories'
+            ? state.categories.includes(c.value)
+            : fg.field === 'facet_brand'
+              ? state.brands.includes(c.value)
+              : Boolean(attrKey && state.attributes[attrKey]?.includes(c.value));
+
+          const cb = el('input', { type: 'checkbox', checked: selected, 'data-facet-id': `${fg.field}:${c.value}` });
+          cb.addEventListener('change', () => {
+            if (fg.field === 'facet_categories') {
+              updateState({ categories: toggleArr(state.categories, c.value), page: 1 });
+            } else if (fg.field === 'facet_brand') {
+              updateState({ brands: toggleArr(state.brands, c.value), page: 1 });
+            } else if (attrKey) {
+              const next = toggleArr(state.attributes[attrKey] ?? [], c.value);
+              const attrs = { ...state.attributes };
+              if (next.length) attrs[attrKey] = next;
+              else delete attrs[attrKey];
+              updateState({ attributes: attrs, page: 1 });
+            }
+          });
+          listHost.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, c.value), el('span', { class: 'es-count' }, String(c.count))));
+        }
+
+        if (!fq && filtered.length > FACET_INITIAL_VISIBLE) {
+          const hiddenCount = filtered.length - FACET_INITIAL_VISIBLE;
+          const toggle = el(
+            'button',
+            { type: 'button', class: 'es-facet-more' },
+            expanded
+              ? (cfg.i18n.showLess || 'Show less')
+              : (cfg.i18n.showMore || 'Show more (%d)').replace('%d', String(hiddenCount)),
+          );
+          toggle.addEventListener('click', () => {
+            if (expandedFacets.has(fg.field)) expandedFacets.delete(fg.field);
+            else expandedFacets.add(fg.field);
+            renderOptions();
+          });
+          listHost.appendChild(toggle);
+        }
+      };
+
+      if (fg.counts.length > FACET_INITIAL_VISIBLE) {
+        const searchIn = el('input', {
+          type: 'search',
+          class: 'es-facet-search',
+          placeholder: cfg.i18n.filterSearch || 'Filter…',
+          'aria-label': `${cfg.i18n.filterSearch || 'Filter'} ${facetLabel(fg.field)}`,
+          value: facetQueries.get(fg.field) ?? '',
         });
-        fs.appendChild(el('label', { class: 'es-check' }, cb, el('span', null, c.value), el('span', { class: 'es-count' }, String(c.count))));
+        searchIn.addEventListener('input', () => {
+          facetQueries.set(fg.field, searchIn.value);
+          renderOptions();
+        });
+        fs.appendChild(searchIn);
       }
+      renderOptions();
+      fs.appendChild(listHost);
       sections.push(fs);
     }
 
@@ -138,8 +224,9 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     for (const c of state.categories) addChip(c, () => updateState({ categories: state.categories.filter((x) => x !== c), page: 1 }));
     for (const b of state.brands) addChip(b, () => updateState({ brands: state.brands.filter((x) => x !== b), page: 1 }));
     for (const [k, vals] of Object.entries(state.attributes)) {
+      const lbl = cfg.attributeLabels?.[k] ?? k;
       for (const v of vals) {
-        addChip(`${k}: ${v}`, () => {
+        addChip(`${lbl}: ${v}`, () => {
           const next = (state.attributes[k] ?? []).filter((x) => x !== v);
           const attrs = { ...state.attributes };
           if (next.length) attrs[k] = next;
@@ -156,7 +243,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
     if (!chips.length) return null;
 
     const clear = el('button', { type: 'button', class: 'es-chip-clear' }, cfg.i18n.clearFilters);
-    clear.addEventListener('click', () => updateState({ categories: [], brands: [], attributes: {}, inStock: false, onSale: false, minPrice: undefined, maxPrice: undefined, page: 1 }));
+    clear.addEventListener('click', clearAllFilters);
     chips.push(clear);
     return el('div', { class: 'es-chips' }, ...chips);
   };
@@ -198,7 +285,10 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
       (text, isFinal) => {
         input.value = text;
         clearBtn.hidden = !text;
-        if (isFinal && text) updateState({ q: text, page: 1 });
+        if (isFinal && text) {
+          saveRecentSearch(text);
+          updateState({ q: text, page: 1 });
+        }
       },
       (active) => {
         mic.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -211,11 +301,15 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
   }
   searchForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    updateState({ q: input.value.trim(), page: 1 });
+    const q = input.value.trim();
+    if (q) saveRecentSearch(q);
+    updateState({ q, page: 1 });
   });
 
   const sortSelect = el('select', { class: 'es-sort', 'aria-label': cfg.i18n.sortLabel },
     el('option', { value: 'relevance' }, cfg.i18n.sortRelevance),
+    el('option', { value: 'popular' }, cfg.i18n.sortPopular || 'Most popular'),
+    el('option', { value: 'rating_desc' }, cfg.i18n.sortRating || 'Top rated'),
     el('option', { value: 'price_asc' }, cfg.i18n.sortPriceAsc),
     el('option', { value: 'price_desc' }, cfg.i18n.sortPriceDesc),
     el('option', { value: 'newest' }, cfg.i18n.sortNewest),
@@ -281,16 +375,42 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
       const grid = el('div', { class: 'es-grid' });
       res.hits.forEach((h, idx) => {
         const card = renderProductCard(h, res.q || state.q, cfg, false);
-        card.addEventListener('click', () => {
+        card.addEventListener('click', (e) => {
+          if ((e.target as HTMLElement | null)?.closest('.es-atc-btn')) return;
           if (cfg.analyticsEnabled !== false && state.q) {
-            client.trackEvent({ type: 'click', q: res.q || state.q, product_id: h.id, position: (state.page - 1) * PER_PAGE + idx + 1 });
+            client.trackEvent({ type: 'click', q: res.q || state.q, product_id: h.product_id ?? h.id, position: (state.page - 1) * PER_PAGE + idx + 1 });
           }
         });
         grid.appendChild(card);
       });
       mainChildren.push(grid);
     } else if (!res.redirect) {
-      mainChildren.push(el('p', { class: 'es-empty' }, cfg.i18n.noResults));
+      const emptyBox = el('div', { class: 'es-zero-recovery' }, el('p', { class: 'es-empty' }, cfg.i18n.noResults));
+      if (hasActiveFilters()) {
+        const resetBtn = el('button', { type: 'button', class: 'es-btn-primary' }, cfg.i18n.clearFilters);
+        resetBtn.addEventListener('click', clearAllFilters);
+        emptyBox.appendChild(resetBtn);
+      }
+      const popular = res.popular_queries?.length ? res.popular_queries : cfg.popularQueries;
+      if (popular.length) {
+        const list = el('div', { class: 'es-sug-list' });
+        for (const pq of popular.slice(0, 6)) {
+          const btn = el('button', { type: 'button', class: 'es-sug' }, pq);
+          btn.addEventListener('click', () => updateState({ q: pq, page: 1 }));
+          list.appendChild(btn);
+        }
+        emptyBox.appendChild(el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.popular), list));
+      }
+      if (res.fallback_hits?.length) {
+        const grid = el('div', { class: 'es-grid' });
+        for (const fh of res.fallback_hits) {
+          grid.appendChild(renderProductCard(fh, '', cfg, false));
+        }
+        emptyBox.appendChild(
+          el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.zeroFallbackHeading || cfg.i18n.products), grid),
+        );
+      }
+      mainChildren.push(emptyBox);
     }
 
     const rawPages = Math.ceil(res.found / PER_PAGE);
@@ -338,7 +458,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
 
   const load = async () => {
     try {
-      const filterBy = buildFilterBy(state);
+      const filterBy = buildFilterBy(state, cfg.variationAttributes);
       const res = await client.search('results', {
         q: state.q,
         page: state.page,
@@ -346,6 +466,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
         sort: state.sort,
         filterBy: filterBy || undefined,
         facets: true,
+        fallback: Boolean(state.q.trim()),
       });
       hasLoadedOnce = true;
       if (state.q && cfg.analyticsEnabled !== false) {
@@ -364,7 +485,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
 
   window.addEventListener('popstate', () => {
     if (!mount.isConnected) return;
-    state = parseUrlState(window.location.search, mount.dataset.query ?? '');
+    state = parseUrlState(window.location.search, mount.dataset.query ?? '', defaultSort);
     void load();
   });
 

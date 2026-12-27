@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expandSynonyms, matchRedirect, type RedirectRule, type SynonymRule } from '../src/rules.js';
+import { expandSynonyms, isRuleActive, matchBoost, matchHide, matchPin, matchRedirect, type RedirectRule, type SynonymRule } from '../src/rules.js';
 import { Searcher } from '../src/search.js';
 import type { SearchHit, SearchResult } from '../src/typesense/client.js';
 
@@ -108,5 +108,17 @@ describe('Searcher with rules', () => {
     expect(qs).toContain('μαυρο κολαν');
     expect(out.response.hits.map((h) => h.id)).toEqual(['p5', 'p6', 'p7']);
     expect(out.explain!.matched_synonyms).toEqual(['leggings -> κολαν']);
+  });
+
+  it('supports contains matchMode, scheduled windows, hide, and boost rules', () => {
+    const now = Date.parse('2026-12-27T12:00:00Z');
+    expect(isRuleActive({ startsAt: '2026-12-20T00:00:00Z', endsAt: '2026-12-30T00:00:00Z' }, now)).toBe(true);
+    expect(isRuleActive({ startsAt: '2027-01-01T00:00:00Z' }, now)).toBe(false);
+    expect(isRuleActive({ endsAt: '2026-12-01T00:00:00Z' }, now)).toBe(false);
+
+    expect(matchPin('αντηλιακή κρέμα spf50', [{ query: 'spf50', matchMode: 'contains', productIds: ['99'] }], now)).toEqual(['99']);
+    expect(matchRedirect('πόσο είναι τα μεταφορικά', [{ match: ['μεταφορικά'], matchMode: 'contains', url: '/shipping' }], now)?.url).toBe('/shipping');
+    expect(matchHide('κρεμα', [{ productIds: ['10'] }, { query: 'κρεμα', productIds: ['20'] }, { query: 'αλλο', productIds: ['30'] }], now)).toEqual(['10', '20']);
+    expect(matchBoost('κρεμα', [{ field: 'brand', value: 'Frezyderm', weight: 2.0 }], now)).toHaveLength(1);
   });
 });

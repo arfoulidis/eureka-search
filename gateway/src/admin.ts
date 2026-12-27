@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AnalyticsStore } from './analytics.js';
+import type { AnalyticsStore, RuleKind } from './analytics.js';
 import { dashboardHtml } from './dashboard.js';
+import type { Metrics } from './metrics.js';
 import { RateLimiter } from './ratelimit.js';
 import { mergeRules } from './rules.js';
 import type { Searcher, SortKey } from './search.js';
@@ -12,14 +14,18 @@ export interface AdminDeps {
   ts: Typesense;
   tenants: TenantRegistry;
   analytics?: AnalyticsStore;
+  metrics?: Metrics;
   adminKey?: string;
   searcher: Searcher;
   adminPerMinutePerIp?: number;
   reloadTenants?: () => Promise<{ count: number; added: string[] }>;
-  runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null }>;
+  runBackup?: () => Promise<{ snapshot: string; dbBackup: string | null; prunedSnapshots?: number; prunedDbs?: number; offboxSynced?: boolean }>;
 }
 
-type Actor = { role: 'agency'; tenantId: null } | { role: 'tenant'; tenantId: string };
+type Actor =
+  | { role: 'agency'; tenantId: null }
+  | { role: 'tenant'; tenantId: string }
+  | { role: 'dashboard'; tenantId: string };
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const adminKey = deps.adminKey ?? process.env.ADMIN_API_KEY ?? '';
@@ -38,16 +44,20 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     if (adminKey && same(key, adminKey)) {
       return { role: 'agency', tenantId: null };
     }
-    const t = deps.tenants.byIngestKey(key);
-    if (t) {
-      return { role: 'tenant', tenantId: t.id };
+    const dashTenant = deps.tenants.byDashboardKey(key);
+    if (dashTenant) {
+      return { role: 'dashboard', tenantId: dashTenant.id };
+    }
+    const ingestTenant = deps.tenants.byIngestKey(key);
+    if (ingestTenant) {
+      return { role: 'tenant', tenantId: ingestTenant.id };
     }
     reply.code(401).send({ error: 'invalid key' });
     return undefined;
   };
 
   const resolveTenant = (actor: Actor, id: string, reply: FastifyReply): Tenant | undefined => {
-    if (actor.role === 'tenant' && actor.tenantId !== id) {
+    if (actor.role !== 'agency' && actor.tenantId !== id) {
       reply.code(403).send({ error: 'forbidden for tenant' });
       return undefined;
     }
@@ -60,22 +70,24 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
   };
 
   app.get('/admin', async (_req, reply) => {
+    const nonce = randomBytes(16).toString('base64');
     return reply
       .header('Content-Type', 'text/html; charset=utf-8')
       .header(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' https: data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
       )
       .header('X-Frame-Options', 'DENY')
       .header('X-Content-Type-Options', 'nosniff')
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
-      .send(dashboardHtml());
+      .send(dashboardHtml(nonce));
   });
 
   app.get('/v1/admin/tenants', async (req, reply) => {
     const actor = authorize(req, reply);
     if (!actor) return reply;
+    reply.header('X-Eureka-Role', actor.role);
     const list = actor.role === 'agency' ? deps.tenants.all() : deps.tenants.all().filter((t) => t.id === actor.tenantId);
 
     const out = await Promise.all(
@@ -98,6 +110,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
           active: t.active,
           origins: t.origins,
           popularQueries: t.popularQueries ?? [],
+          has_dashboard_key: Boolean(t.dashboardKey),
           products_collection: productsCollection,
           products_count: productsCount,
           taxonomies_count: taxonomiesCount,
@@ -121,11 +134,54 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
         totals: { searches: 0, zero_results: 0, zero_result_rate: 0, clicks: 0, ctr: 0, avg_click_position: null, reformulations: 0 },
         daily: [],
         top_queries: [],
+        low_ctr_queries: [],
         zero_result_queries: [],
         top_reformulations: [],
+        shadow_comparison: null,
       };
     }
     return deps.analytics.summary(t.id, Number.isFinite(days) ? days : 30);
+  });
+
+  app.get('/v1/admin/tenants/:id/analytics.csv', async (req, reply) => {
+    const actor = authorize(req, reply);
+    if (!actor) return reply;
+    const { id } = req.params as { id: string };
+    const t = resolveTenant(actor, id, reply);
+    if (!t) return reply;
+    const q = req.query as { days?: string; kind?: string };
+    const days = Number(q.days ?? 30);
+    const kind = q.kind === 'zero' ? 'zero' : 'top';
+    const csv = deps.analytics ? deps.analytics.exportCsv(t.id, kind, Number.isFinite(days) ? days : 30) : 'query\n';
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="eureka-${t.id}-${kind}.csv"`)
+      .header('Cache-Control', 'no-store')
+      .send(csv);
+  });
+
+  /** Product picker endpoint for merchandising Pin / Hide rules in /admin. */
+  app.get('/v1/admin/tenants/:id/products', async (req, reply) => {
+    const actor = authorize(req, reply);
+    if (!actor) return reply;
+    const { id } = req.params as { id: string };
+    const t = resolveTenant(actor, id, reply);
+    if (!t) return reply;
+    const q = (req.query as { q?: string; lang?: string }).q ?? '';
+    const lang = (req.query as { lang?: string }).lang;
+    const { response } = await deps.searcher.search(t.id, { q, perPage: 12, lang });
+    return {
+      hits: response.hits.map((h) => ({
+        id: String(h.product_id ?? h.id),
+        doc_id: String(h.id),
+        title: String(h.display_title ?? ''),
+        brand: h.display_brand ? String(h.display_brand) : undefined,
+        sku: h.sku ? String(h.sku) : undefined,
+        price: h.price,
+        in_stock: Boolean(h.in_stock),
+        image_url: h.image_url ? String(h.image_url) : undefined,
+      })),
+    };
   });
 
   app.get('/v1/admin/tenants/:id/rules', async (req, reply) => {
@@ -139,6 +195,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
         synonyms: t.synonyms ?? [],
         redirects: t.redirects ?? [],
         pins: t.pins ?? [],
+        hides: t.hides ?? [],
+        boosts: t.boosts ?? [],
       },
       dynamic: deps.analytics ? deps.analytics.listRules(t.id) : [],
     };
@@ -151,9 +209,9 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     const t = resolveTenant(actor, id, reply);
     if (!t) return reply;
     if (!deps.analytics) return reply.code(503).send({ error: 'analytics store not enabled' });
-    const body = (req.body ?? {}) as { kind?: 'synonym' | 'redirect' | 'pin'; payload?: unknown };
+    const body = (req.body ?? {}) as { kind?: RuleKind; payload?: unknown };
     try {
-      const rule = deps.analytics.addRule(t.id, body.kind as 'synonym' | 'redirect' | 'pin', body.payload, undefined, t.origins);
+      const rule = deps.analytics.addRule(t.id, body.kind as RuleKind, body.payload, undefined, t.origins);
       return reply.code(201).send(rule);
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
@@ -177,14 +235,20 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     const { id } = req.params as { id: string };
     const t = resolveTenant(actor, id, reply);
     if (!t) return reply;
-    const q = (req.query as { q?: string; filter_by?: string; sort?: string }).q ?? '';
-    const filterBy = (req.query as { filter_by?: string }).filter_by;
-    const sort = (req.query as { sort?: string }).sort as SortKey | undefined;
+    const rq = req.query as { q?: string; filter_by?: string; sort?: string; lang?: string };
     const rules = mergeRules(
-      { synonyms: t.synonyms, redirects: t.redirects, pins: t.pins },
+      { synonyms: t.synonyms, redirects: t.redirects, pins: t.pins, hides: t.hides, boosts: t.boosts },
       deps.analytics?.tenantRules(t.id),
     );
-    return deps.searcher.search(t.id, { q, filterBy, sort, rules }, true);
+    return deps.searcher.search(t.id, { q: rq.q ?? '', filterBy: rq.filter_by, sort: rq.sort as SortKey | undefined, lang: rq.lang, rules }, true);
+  });
+
+  app.get('/v1/admin/metrics', async (req, reply) => {
+    const actor = authorize(req, reply);
+    if (!actor) return reply;
+    if (actor.role !== 'agency') return reply.code(403).send({ error: 'agency key required' });
+    const text = deps.metrics ? deps.metrics.render() : '';
+    return reply.header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8').header('Cache-Control', 'no-store').send(text);
   });
 
   app.post('/v1/admin/purge', async (req, reply) => {

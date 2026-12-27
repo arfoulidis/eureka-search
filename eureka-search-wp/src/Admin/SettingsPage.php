@@ -5,10 +5,12 @@ namespace EurekaSearch\Admin;
 use EurekaSearch\Config;
 use EurekaSearch\Plugin;
 use EurekaSearch\State;
+use EurekaSearch\Sync\DriftDetector;
 use EurekaSearch\Sync\GatewayClient;
 use EurekaSearch\Sync\QueueStore;
+use EurekaSearch\Sync\TranslatePress;
 
-/** WooCommerce > Eureka Search: gateway, keys, mapping, kill switches, sync status. */
+/** WooCommerce > Eureka Search: gateway, keys, mapping, UX options, kill switches, sync status. */
 final class SettingsPage
 {
     private const SLUG = 'eureka-search';
@@ -35,6 +37,18 @@ final class SettingsPage
     {
         $in = is_array($in) ? $in : [];
         $old = Config::all();
+        $sort = sanitize_key((string) ($in['default_sort'] ?? 'relevance'));
+        if (!in_array($sort, ['relevance', 'price_asc', 'price_desc', 'newest', 'rating_desc', 'popular'], true)) {
+            $sort = 'relevance';
+        }
+        $accent = trim(sanitize_text_field((string) ($in['accent_color'] ?? '')));
+        if ($accent !== '' && !preg_match('/^#[0-9a-fA-F]{3,8}$/', $accent)) {
+            $accent = '';
+        }
+        $cols = (int) ($in['grid_columns'] ?? 0);
+        if ($cols < 2 || $cols > 6) {
+            $cols = 0;
+        }
         $out = [
             'gateway_url' => esc_url_raw(trim((string) ($in['gateway_url'] ?? ''))),
             'public_key' => sanitize_text_field((string) ($in['public_key'] ?? '')),
@@ -44,11 +58,18 @@ final class SettingsPage
             'gtin_meta_keys' => implode(',', array_filter(array_map('sanitize_key', explode(',', (string) ($in['gtin_meta_keys'] ?? ''))))),
             'search_selector' => sanitize_text_field((string) ($in['search_selector'] ?? '')),
             'popular_queries' => sanitize_text_field((string) ($in['popular_queries'] ?? '')),
+            'default_sort' => $sort,
+            'accent_color' => $accent,
+            'grid_columns' => $cols,
             'sync_enabled' => empty($in['sync_enabled']) ? 0 : 1,
+            'erp_delta_enabled' => empty($in['erp_delta_enabled']) ? 0 : 1,
             'search_enabled' => empty($in['search_enabled']) ? 0 : 1,
             'results_enabled' => empty($in['results_enabled']) ? 0 : 1,
             'shadow_mode' => empty($in['shadow_mode']) ? 0 : 1,
             'analytics_enabled' => empty($in['analytics_enabled']) ? 0 : 1,
+            'show_add_to_cart' => empty($in['show_add_to_cart']) ? 0 : 1,
+            'show_sku' => empty($in['show_sku']) ? 0 : 1,
+            'show_rating' => empty($in['show_rating']) ? 0 : 1,
         ];
         delete_transient('eureka_search_schedules_ok');
         return $out;
@@ -67,6 +88,9 @@ final class SettingsPage
         } elseif ($do === 'reconcile' && function_exists('as_enqueue_async_action')) {
             as_enqueue_async_action(Plugin::RECONCILE, [], Plugin::GROUP, true);
             $msg = 'Reconcile scheduled.';
+        } elseif ($do === 'delta') {
+            $res = DriftDetector::make()->scan(true);
+            $msg = sprintf('ERP drift scan: %d scanned, %d drifted (%s).', $res['scanned'], $res['drifted'], $res['seeded'] ? 'baseline seeded' : 'queued');
         } elseif ($do === 'reindex' && function_exists('as_enqueue_async_action')) {
             if (State::reindexing()) {
                 $msg = 'A full reindex is already running.';
@@ -130,12 +154,46 @@ final class SettingsPage
                     <?php $this->textRow('search_selector', 'Search input selector', 'text', 'CSS selector for storefront search inputs (default supports WoodMart & WooCommerce).'); ?>
                     <?php $this->textRow('popular_queries', 'Popular queries', 'text', 'Comma-separated popular queries for empty search focus.'); ?>
                     <tr>
+                        <th scope="row"><label for="es-sort">Default results sort</label></th>
+                        <td>
+                            <select id="es-sort" name="<?php echo $name('default_sort'); ?>">
+                                <?php foreach (['relevance' => 'Relevance', 'popular' => 'Most popular', 'newest' => 'Newest', 'rating_desc' => 'Highest rated', 'price_asc' => 'Price: low to high', 'price_desc' => 'Price: high to low'] as $k => $lbl) : ?>
+                                    <option value="<?php echo esc_attr($k); ?>" <?php selected(Config::defaultSort(), $k); ?>><?php echo esc_html($lbl); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="es-accent">Theme &amp; Grid</label></th>
+                        <td>
+                            <input id="es-accent" type="text" class="small-text" placeholder="#1a56db" name="<?php echo $name('accent_color'); ?>" value="<?php echo esc_attr(Config::accentColor()); ?>">
+                            <span class="description">Accent hex (optional; defaults to theme <code>--wd-primary-color</code>).</span><br><br>
+                            <label>Results grid columns:
+                                <select name="<?php echo $name('grid_columns'); ?>">
+                                    <option value="0" <?php selected(Config::gridColumns(), 0); ?>>Auto responsive</option>
+                                    <?php for ($c = 2; $c <= 6; $c++) : ?>
+                                        <option value="<?php echo $c; ?>" <?php selected(Config::gridColumns(), $c); ?>><?php echo $c; ?> columns</option>
+                                    <?php endfor; ?>
+                                </select>
+                            </label>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Card display</th>
+                        <td>
+                            <label><input type="checkbox" name="<?php echo $name('show_add_to_cart'); ?>" value="1" <?php checked(Config::showAddToCart()); ?>> Show AJAX Add-to-Cart / Select options button on results cards</label><br>
+                            <label><input type="checkbox" name="<?php echo $name('show_rating'); ?>" value="1" <?php checked(Config::showRating()); ?>> Show product star rating &amp; review count</label><br>
+                            <label><input type="checkbox" name="<?php echo $name('show_sku'); ?>" value="1" <?php checked(Config::showSku()); ?>> Show SKU on product cards</label>
+                        </td>
+                    </tr>
+                    <tr>
                         <th scope="row">Switches</th>
                         <td>
                             <label><input type="checkbox" name="<?php echo $name('sync_enabled'); ?>" value="1" <?php checked(!empty($o['sync_enabled'])); ?>> Sync products to the gateway</label><br>
+                            <label><input type="checkbox" name="<?php echo $name('erp_delta_enabled'); ?>" value="1" <?php checked(Config::erpDeltaEnabled()); ?>> Direct-SQL ERP drift detection (scans price/stock/title changes every 15 min)</label><br>
                             <label><input type="checkbox" name="<?php echo $name('search_enabled'); ?>" value="1" <?php checked(!empty($o['search_enabled'])); ?>> Use Eureka for storefront search (off = WordPress / Relevanssi)</label><br>
                             <label><input type="checkbox" name="<?php echo $name('results_enabled'); ?>" value="1" <?php checked(Config::resultsEnabled()); ?>> Replace search results page with Eureka faceted view</label><br>
-                            <label><input type="checkbox" name="<?php echo $name('shadow_mode'); ?>" value="1" <?php checked(Config::shadowMode()); ?>> Shadow mode (log silent Eureka comparisons while keeping native WordPress / Relevanssi search live)</label><br>
+                            <label><input type="checkbox" name="<?php echo $name('shadow_mode'); ?>" value="1" <?php checked(Config::shadowMode()); ?>> Shadow mode (log silent Eureka vs native WordPress comparisons while keeping native search live)</label><br>
                             <label><input type="checkbox" name="<?php echo $name('analytics_enabled'); ?>" value="1" <?php checked(Config::analyticsEnabled()); ?>> Send anonymous search &amp; click metrics (GDPR-safe, zero PII)</label>
                         </td>
                     </tr>
@@ -150,6 +208,7 @@ final class SettingsPage
                 <?php wp_nonce_field('eureka_search_action'); ?>
                 <button class="button" name="do" value="test">Test connection</button>
                 <button class="button" name="do" value="drain">Drain queue now</button>
+                <button class="button" name="do" value="delta">Scan ERP drift now</button>
                 <button class="button" name="do" value="reconcile">Reconcile now</button>
                 <button class="button button-primary" name="do" value="reindex">Full reindex now</button>
             </form>
@@ -179,12 +238,16 @@ final class SettingsPage
         $reLabel = State::reindexing()
             ? (is_array($reState) ? sprintf('yes (%d indexed so far)', (int) ($reState['indexed'] ?? 0)) : 'yes')
             : 'no';
+        $tp = TranslatePress::isActive()
+            ? sprintf('active (%s; default: %s)', implode(', ', TranslatePress::languages()), TranslatePress::defaultLanguage())
+            : 'inactive (single language)';
         $rows = [
             'Configured' => Config::isConfigured() ? 'yes' : 'no',
+            'TranslatePress' => $tp,
             'Reindex running' => $reLabel,
             'Queue depth' => (string) (new QueueStore())->count(),
         ];
-        foreach (['last_drain' => 'Last drain', 'last_reindex' => 'Last reindex', 'last_reconcile' => 'Last reconcile', 'last_error' => 'Last error'] as $k => $label) {
+        foreach (['last_drain' => 'Last drain', 'last_delta' => 'Last ERP delta', 'last_reindex' => 'Last reindex', 'last_reconcile' => 'Last reconcile', 'last_error' => 'Last error'] as $k => $label) {
             if (isset($s[$k])) {
                 $at = (int) ($s[$k]['at'] ?? 0);
                 unset($s[$k]['at']);

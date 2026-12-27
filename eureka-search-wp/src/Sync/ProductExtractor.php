@@ -78,10 +78,12 @@ final class ProductExtractor
 
         $doc = [
             'id' => (string) $id,
+            'product_id' => (string) $id,
             'sku' => (string) $p->get_sku(),
             'gtin' => array_values(array_unique($gtin)),
             'title' => $this->text($p->get_name()),
             'categories' => $this->categories($id),
+            'tags' => $this->tags($id),
             'attributes' => $this->attributes($p),
             'short_description' => $shortDesc,
             'price' => $price,
@@ -89,9 +91,21 @@ final class ProductExtractor
             'in_stock' => $inStock,
             'stock_status' => $stockStatus,
             'popularity' => (float) $p->get_total_sales(),
+            'rating' => round((float) $p->get_average_rating(), 2),
+            'review_count' => (int) $p->get_review_count(),
+            'product_type' => (string) $p->get_type(),
             'created_at' => $p->get_date_created() ? $p->get_date_created()->getTimestamp() : 0,
             'url' => (string) get_permalink($id),
         ];
+        if (!$doc['tags']) {
+            unset($doc['tags']);
+        }
+        if ($doc['rating'] <= 0) {
+            unset($doc['rating']);
+        }
+        if ($doc['review_count'] <= 0) {
+            unset($doc['review_count']);
+        }
         if ($regular !== null && $regular > 0) {
             $doc['regular_price'] = $regular;
         }
@@ -257,6 +271,66 @@ final class ProductExtractor
             $names[] = $this->text($t->name);
         }
         return array_values(array_unique($names));
+    }
+
+    /** @return string[] */
+    private function tags(int $id): array
+    {
+        $terms = get_the_terms($id, 'product_tag');
+        if (!$terms || is_wp_error($terms)) {
+            return [];
+        }
+        $names = [];
+        foreach ($terms as $t) {
+            $name = $this->text($t->name);
+            if ($name !== '') {
+                $names[] = $name;
+            }
+        }
+        return array_values(array_unique($names));
+    }
+
+    /** Human-readable attribute taxonomy labels keyed by normalized attrKey (for storefront facets). @return array<string, string> */
+    public static function attributeLabels(): array
+    {
+        if (!function_exists('wc_get_attribute_taxonomies')) {
+            return [];
+        }
+        $labels = [];
+        foreach ((array) wc_get_attribute_taxonomies() as $tax) {
+            if (!empty($tax->attribute_name)) {
+                $key = self::attrKey('pa_' . (string) $tax->attribute_name);
+                $label = !empty($tax->attribute_label) ? (string) $tax->attribute_label : (string) $tax->attribute_name;
+                $labels[$key] = html_entity_decode($label, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+        }
+        return $labels;
+    }
+
+    /** Attribute keys used for product variations (for Typesense `variants.{...}` co-occurrence filtering). @return string[] */
+    public static function variationAttributeKeys(): array
+    {
+        global $wpdb;
+        if (!isset($wpdb)) {
+            return [];
+        }
+        $cached = get_transient('eureka_search_var_attrs');
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $rows = $wpdb->get_col(
+            "SELECT DISTINCT meta_key FROM {$wpdb->postmeta} WHERE meta_key LIKE 'attribute_%' LIMIT 100"
+        );
+        $keys = [];
+        foreach ((array) $rows as $mk) {
+            $raw = preg_replace('/^attribute_/', '', (string) $mk);
+            if ($raw !== '') {
+                $keys[] = self::attrKey($raw);
+            }
+        }
+        $keys = array_values(array_unique($keys));
+        set_transient('eureka_search_var_attrs', $keys, HOUR_IN_SECONDS);
+        return $keys;
     }
 
     private function brand(\WC_Product $p): string

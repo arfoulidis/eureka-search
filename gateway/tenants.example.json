@@ -3,6 +3,7 @@
     "id": "northpharmacy",
     "publicToken": "pub_change_me",
     "ingestKey": "ing_change_me_long_random",
+    "dashboardKey": "dsh_change_me_optional_readonly",
     "origins": ["https://www.northpharmacy.example"],
     "active": true,
     "synonyms": [

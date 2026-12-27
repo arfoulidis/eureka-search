@@ -1,3 +1,4 @@
+import { wcAddToCart } from './client';
 import { formatPrice, highlightTitle } from './highlight';
 import type { EurekaConfig, SearchHit, SearchResponse } from './types';
 
@@ -61,7 +62,8 @@ export function isSafeUrl(url: string | undefined): boolean {
   }
 }
 
-export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConfig, compact = false): HTMLAnchorElement {
+export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConfig, compact = false): HTMLElement {
+  const safeHref = isSafeUrl(hit.url) ? hit.url : '#';
   const img = hit.image_url
     ? el('img', { src: hit.image_url, alt: hit.display_title, loading: 'lazy', decoding: 'async' })
     : el('span', { class: 'es-card-noimg', 'aria-hidden': 'true' });
@@ -72,6 +74,13 @@ export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConf
     img,
     hit.on_sale && hit.discount_percent ? el('span', { class: 'es-badge-sale' }, `-${hit.discount_percent}%`) : null,
   );
+
+  const ratingEl =
+    cfg.showRating !== false && hit.rating && hit.rating > 0 && hit.review_count && hit.review_count > 0
+      ? el('span', { class: 'es-rating', 'aria-label': `${hit.rating}/5 (${hit.review_count})` }, `★ ${hit.rating.toFixed(1)} (${hit.review_count})`)
+      : null;
+
+  const skuEl = cfg.showSku && hit.sku ? el('span', { class: 'es-card-sku' }, `SKU: ${hit.sku}`) : null;
 
   const priceRow = el(
     'div',
@@ -93,11 +102,52 @@ export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConf
     { class: 'es-card-body' },
     hit.display_brand ? el('span', { class: 'es-card-brand' }, hit.display_brand) : null,
     el('span', { class: 'es-card-title' }, highlightTitle(hit.display_title, query)),
+    skuEl,
+    ratingEl,
     priceRow,
     stock,
   );
 
-  return el('a', { class: compact ? 'es-card es-card-compact' : 'es-card', href: isSafeUrl(hit.url) ? hit.url : '#' }, media, body);
+  const wantAtc = !compact && cfg.showAddToCart !== false && hit.in_stock && Boolean(cfg.ajaxUrl);
+  if (!wantAtc) {
+    return el('a', { class: compact ? 'es-card es-card-compact' : 'es-card', href: safeHref }, media, body);
+  }
+
+  const link = el('a', { class: 'es-card-link', href: safeHref }, media, body);
+  const isSimple = !hit.product_type || hit.product_type === 'simple';
+  let actionEl: HTMLElement;
+  if (isSimple) {
+    const pid = String(hit.product_id ?? hit.id).split(':')[0]!;
+    const btn = el('button', { type: 'button', class: 'es-atc-btn' }, cfg.i18n.addToCart || 'Add to cart');
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+      try {
+        const ok = await wcAddToCart(cfg.ajaxUrl!, pid);
+        if (ok) {
+          btn.textContent = cfg.i18n.addedToCart || 'Added ✓';
+          btn.classList.add('is-added');
+          setTimeout(() => {
+            btn.textContent = cfg.i18n.addToCart || 'Add to cart';
+            btn.classList.remove('is-added');
+            btn.disabled = false;
+          }, 1800);
+        } else {
+          window.location.href = safeHref;
+        }
+      } catch {
+        btn.disabled = false;
+      } finally {
+        btn.classList.remove('is-loading');
+      }
+    });
+    actionEl = btn;
+  } else {
+    actionEl = el('a', { class: 'es-atc-btn es-atc-link', href: safeHref }, cfg.i18n.selectOptions || 'Select options');
+  }
+
+  return el('article', { class: 'es-card es-card-full' }, link, actionEl);
 }
 
 export function renderBanner(res: SearchResponse, cfg: EurekaConfig): HTMLElement | null {

@@ -42,6 +42,7 @@ final class TaxonomySync
                 $items[] = $item;
             }
         }
+        $items = TranslatePress::expandTaxonomies($items);
         return (array) apply_filters('eureka_search_taxonomy_items', $items);
     }
 

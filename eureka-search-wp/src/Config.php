@@ -91,6 +91,44 @@ final class Config
         return (bool) self::get('analytics_enabled', true);
     }
 
+    public static function erpDeltaEnabled(): bool
+    {
+        return (bool) self::get('erp_delta_enabled', true);
+    }
+
+    public static function showAddToCart(): bool
+    {
+        return (bool) self::get('show_add_to_cart', true);
+    }
+
+    public static function showSku(): bool
+    {
+        return (bool) self::get('show_sku', false);
+    }
+
+    public static function showRating(): bool
+    {
+        return (bool) self::get('show_rating', true);
+    }
+
+    public static function defaultSort(): string
+    {
+        $s = (string) self::get('default_sort', 'relevance');
+        return in_array($s, ['relevance', 'price_asc', 'price_desc', 'newest', 'rating_desc', 'popular'], true) ? $s : 'relevance';
+    }
+
+    public static function accentColor(): string
+    {
+        $c = trim((string) self::get('accent_color', ''));
+        return preg_match('/^#[0-9a-fA-F]{3,8}$/', $c) ? $c : '';
+    }
+
+    public static function gridColumns(): int
+    {
+        $n = (int) self::get('grid_columns', 0);
+        return $n >= 2 && $n <= 6 ? $n : 0; // 0 = auto-fill responsive
+    }
+
     public static function searchSelector(): string
     {
         $s = trim((string) self::get('search_selector', ''));

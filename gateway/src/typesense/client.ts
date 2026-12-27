@@ -3,6 +3,7 @@ export interface TypesenseConfig {
   apiKey: string;
   timeoutMs?: number;
   bulkTimeoutMs?: number;
+  retries?: number;
 }
 
 export class TypesenseError extends Error {
@@ -22,26 +23,48 @@ export class Typesense {
     body?: BodyInit,
     contentType = 'application/json',
     timeoutMs?: number,
+    retryable = false,
   ): Promise<unknown> {
-    const res = await this.fetchFn(this.cfg.url + path, {
-      method,
-      headers: { 'X-TYPESENSE-API-KEY': this.cfg.apiKey, 'Content-Type': contentType },
-      body,
-      signal: AbortSignal.timeout(timeoutMs ?? this.cfg.timeoutMs ?? 5000),
-    });
-    const text = await res.text();
-    let parsed: unknown = text;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      /* import endpoint returns JSONL */
+    const maxRetries = retryable ? (this.cfg.retries ?? 2) : 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await this.fetchFn(this.cfg.url + path, {
+          method,
+          headers: { 'X-TYPESENSE-API-KEY': this.cfg.apiKey, 'Content-Type': contentType },
+          body,
+          signal: AbortSignal.timeout(timeoutMs ?? this.cfg.timeoutMs ?? 5000),
+        });
+        const text = await res.text();
+        let parsed: unknown = text;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch {
+          /* import endpoint returns JSONL */
+        }
+        if (!res.ok) {
+          if (attempt < maxRetries && (res.status === 429 || res.status >= 500)) {
+            await new Promise((r) => setTimeout(r, 80 * 2 ** attempt));
+            continue;
+          }
+          throw new TypesenseError(res.status, parsed, path);
+        }
+        return parsed;
+      } catch (err) {
+        if (err instanceof TypesenseError || attempt >= maxRetries) throw err;
+        await new Promise((r) => setTimeout(r, 80 * 2 ** attempt));
+      }
     }
-    if (!res.ok) throw new TypesenseError(res.status, parsed, path);
-    return parsed;
   }
 
-  private json(method: string, path: string, body?: unknown, timeoutMs?: number) {
-    return this.raw(method, path, body === undefined ? undefined : JSON.stringify(body), 'application/json', timeoutMs);
+  private json(method: string, path: string, body?: unknown, timeoutMs?: number, retryable = method === 'GET') {
+    return this.raw(
+      method,
+      path,
+      body === undefined ? undefined : JSON.stringify(body),
+      'application/json',
+      timeoutMs,
+      retryable,
+    );
   }
 
   private get bulkTimeout(): number {
@@ -83,6 +106,7 @@ export class Typesense {
       docs.map((d) => JSON.stringify(d)).join('\n'),
       'text/plain',
       this.bulkTimeout,
+      action === 'upsert',
     )) as string | { success: boolean; error?: string };
     const lines = typeof res === 'string' ? res.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { success: boolean; error?: string }) : [res];
     const failed = lines.filter((l) => !l.success);
@@ -130,7 +154,7 @@ export class Typesense {
       .map((l) => String((JSON.parse(l) as { id: string }).id));
   }
   multiSearch(searches: object[]): Promise<{ results: SearchResult[] }> {
-    return this.json('POST', '/multi_search', { searches }) as Promise<{ results: SearchResult[] }>;
+    return this.json('POST', '/multi_search', { searches }, undefined, true) as Promise<{ results: SearchResult[] }>;
   }
   snapshot(path: string) {
     return this.json('POST', `/operations/snapshot?snapshot_path=${encodeURIComponent(path)}`, undefined, this.bulkTimeout);

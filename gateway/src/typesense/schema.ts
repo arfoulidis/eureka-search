@@ -9,6 +9,8 @@ export function productSchema(name: string) {
     enable_nested_fields: true,
     token_separators: ['-', '/', '+', '.'],
     fields: [
+      { name: 'product_id', type: 'string', optional: true },
+      { name: 'lang', type: 'string', facet: true, optional: true },
       { name: 'sku', type: 'string', infix: false },
       { name: 'identifiers', type: 'string[]' },
 
@@ -21,6 +23,8 @@ export function productSchema(name: string) {
       { name: 'brand_greeklish', type: 'string' },
       { name: 'categories_folded', type: 'string[]', facet: true },
       { name: 'categories_greeklish', type: 'string[]' },
+      { name: 'tags_folded', type: 'string[]', optional: true },
+      { name: 'tags_greeklish', type: 'string[]', optional: true },
       { name: 'attributes_folded', type: 'string' },
       { name: 'attributes_greeklish', type: 'string' },
       { name: 'negation_phrases', type: 'string[]' },
@@ -41,10 +45,13 @@ export function productSchema(name: string) {
       { name: 'in_stock', type: 'bool', facet: true, sort: true },
       { name: 'stock_status', type: 'string', facet: true },
       { name: 'popularity_score', type: 'float', sort: true },
+      { name: 'rating', type: 'float', sort: true, optional: true },
+      { name: 'review_count', type: 'int32', optional: true },
       { name: 'created_at', type: 'int64', sort: true },
 
       { name: 'display_title', type: 'string', index: false },
       { name: 'display_brand', type: 'string', index: false, optional: true },
+      { name: 'product_type', type: 'string', index: false, optional: true },
       { name: 'url', type: 'string', index: false },
       { name: 'image_url', type: 'string', index: false, optional: true },
       { name: 'discount_percent', type: 'int32', index: false, optional: true },
@@ -60,6 +67,7 @@ export function taxonomySchema(name: string) {
     token_separators: ['-', '/', '+', '.'],
     fields: [
       { name: 'type', type: 'string', facet: true }, // 'category' | 'brand'
+      { name: 'lang', type: 'string', facet: true, optional: true },
       { name: 'name_folded', type: 'string' },
       { name: 'name_stemmed', type: 'string' },
       { name: 'name_greeklish', type: 'string' },

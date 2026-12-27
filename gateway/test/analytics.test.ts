@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AnalyticsStore, isSafeRedirectUrl, isSensitive } from '../src/analytics.js';
 import { buildApp } from '../src/app.js';
+import { pruneBackups } from '../src/backup.js';
 import { openDb } from '../src/db.js';
 import { TenantRegistry } from '../src/tenants.js';
 import type { SearchHit, SearchResult, Typesense } from '../src/typesense/client.js';
@@ -22,6 +23,7 @@ function makeEnv() {
       id: 'pharm',
       publicToken: 'pub_pharm',
       ingestKey: 'ing_pharm',
+      dashboardKey: 'dsh_pharm',
       origins: ['https://pharm.gr'],
       active: true,
       sensitivePatterns: ['hiv', 'αφροδισια'],
@@ -247,14 +249,66 @@ describe('Events, Admin API & Embedded Dashboard', () => {
     expect(isSafeRedirectUrl('/ok')).toBe(true);
     expect(isSafeRedirectUrl('javascript:alert(1)')).toBe(false);
 
-    // SQLite VACUUM INTO backup
+    // SQLite VACUUM INTO backup & snapshot pruning
     const dir = mkdtempSync(join(tmpdir(), 'eureka-bk-'));
     try {
       const dest = join(dir, 'snap.db');
       analytics.backupTo(dest);
       expect(existsSync(dest)).toBe(true);
+
+      for (const d of ['ts-2026-12-01', 'ts-2026-12-02', 'ts-2026-12-03', 'ts-2026-12-04']) {
+        mkdirSync(join(dir, d));
+        writeFileSync(join(dir, d, 'meta'), 'ok');
+      }
+      expect(pruneBackups(dir, 'ts-', '', 2)).toBe(2);
+      expect(existsSync(join(dir, 'ts-2026-12-01'))).toBe(false);
+      expect(existsSync(join(dir, 'ts-2026-12-04'))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('enforces dashboardKey least-privilege, CSP nonce without unsafe-inline, dedup, shadow diff, CSV & metrics', async () => {
+    const { analytics, app } = makeEnv();
+
+    // dashboardKey accesses analytics, rules, products picker, CSV — NEVER ingest or agency ops
+    expect((await app.inject({ url: '/v1/admin/tenants', headers: { authorization: 'Bearer dsh_pharm' } })).headers['x-eureka-role']).toBe('dashboard');
+    expect((await app.inject({ url: '/v1/admin/tenants/pharm/analytics', headers: { authorization: 'Bearer dsh_pharm' } })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/v1/admin/tenants/pharm/products?q=test', headers: { authorization: 'Bearer dsh_pharm' } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/v1/ingest', headers: { authorization: 'Bearer dsh_pharm' }, payload: { products: [] } })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/v1/admin/metrics', headers: { authorization: 'Bearer dsh_pharm' } })).statusCode).toBe(403);
+
+    // Agency Prometheus metrics
+    await app.inject('/v1/search?q=κρεμα&key=pub_pharm');
+    const met = await app.inject({ url: '/v1/admin/metrics', headers: { authorization: 'Bearer adm_agency' } });
+    expect(met.statusCode).toBe(200);
+    expect(met.body).toContain('eureka_search_requests_total 1');
+    expect(met.body).toContain('eureka_search_duration_ms_count 1');
+
+    // Strict CSP nonce on /admin (zero unsafe-inline)
+    const html = await app.inject('/admin');
+    const csp = String(html.headers['content-security-policy']);
+    expect(csp).not.toContain('unsafe-inline');
+    const m = csp.match(/script-src 'nonce-([^']+)'/);
+    expect(m).toBeTruthy();
+    expect(html.body).toContain(`<script nonce="${m![1]}">`);
+    expect(html.body).toContain(`<style nonce="${m![1]}">`);
+
+    // Event dedup blocks spam from same token within window
+    const t0 = 1796920000;
+    expect(analytics.recordEvent('pharm', { type: 'search', q: 'spam', found: 5, token: 'tok1' }, undefined, t0)).toBe(true);
+    expect(analytics.recordEvent('pharm', { type: 'search', q: 'spam', found: 5, token: 'tok1' }, undefined, t0 + 5)).toBe(false);
+
+    // Shadow comparison + low-CTR + CSV formula neutralization
+    for (let i = 0; i < 6; i++) {
+      analytics.recordEvent('pharm', { type: 'search', q: '=cmd|calc', found: 3, native_found: 0, token: `u${i}` }, undefined, t0 + i);
+    }
+    const sum = analytics.summary('pharm', 30, t0 + 10);
+    expect(sum.shadow_comparison).toMatchObject({ samples: 6, native_zero_rate: 1, eureka_zero_rate: 0, recovered_zero_queries: 6 });
+    expect(sum.low_ctr_queries.some((q) => q.query === '=cmd|calc')).toBe(true);
+
+    const csv = await app.inject({ url: '/v1/admin/tenants/pharm/analytics.csv?kind=top', headers: { authorization: 'Bearer dsh_pharm' } });
+    expect(csv.statusCode).toBe(200);
+    expect(csv.body).toContain("'=cmd|calc");
   });
 });

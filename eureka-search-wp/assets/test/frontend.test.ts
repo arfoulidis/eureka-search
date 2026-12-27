@@ -586,4 +586,104 @@ describe('Telemetry & Shadow mode', () => {
     expect(document.querySelector('input[name="s"]')?.getAttribute('data-es-bound')).toBeNull();
     expect(document.querySelector('#eureka-search-results')?.textContent).toBe('original');
   });
+
+  it('builds variants.{...} co-occurrence filter when variationAttributes are set and sends native_found + lang', async () => {
+    const state: FilterState = {
+      q: 'μπλούζα',
+      categories: [],
+      brands: [],
+      attributes: { color: ['Μαύρο'], size: ['M'], material: ['Cotton'] },
+      inStock: true,
+      onSale: false,
+      sort: 'rating_desc',
+      page: 1,
+    };
+    expect(buildFilterBy(state, ['color', 'size'])).toBe(
+      'facet_attributes.material:[`Cotton`] && variants.{color:[`Μαύρο`] && size:[`M`] && in_stock:=true}',
+    );
+
+    const beacons: string[] = [];
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: vi.fn((_url: string, blob: Blob) => {
+        void readBlob(blob).then((t) => beacons.push(t));
+        return true;
+      }),
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonRes({ q: 'cream', found: 7, page: 1, hits: [], took_ms: 1 }));
+    boot(makeConfig({ shadowMode: true, lang: 'en_US', nativeFound: 0, initialQuery: 'cream', analyticsEnabled: true }));
+    await vi.waitFor(() => expect(beacons).toHaveLength(1));
+    expect(new URL(String(fetchMock.mock.calls[0]![0])).searchParams.get('lang')).toBe('en_US');
+    expect(JSON.parse(beacons[0]!)).toMatchObject({ type: 'search', q: 'cream', found: 7, native_found: 0 });
+  });
+
+  it('renders Add-to-Cart, SKU, rating, facet Show more/labels, and zero-result recovery', async () => {
+    const manyBrands = Array.from({ length: 12 }, (_, i) => ({ value: `Brand ${i + 1}`, count: 10 - i }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const s = String(url);
+      if (s.includes('add_to_cart')) return jsonRes({ fragments: {} });
+      if (s.includes('q=empty')) {
+        return jsonRes({
+          q: 'empty',
+          found: 0,
+          page: 1,
+          hits: [],
+          fallback_hits: [{ id: '9', display_title: 'Popular Cream', url: '/p/9', price: 14, on_sale: false, in_stock: true }],
+          facets: [],
+          took_ms: 1,
+        });
+      }
+      return jsonRes({
+        q: 'κρέμα',
+        found: 2,
+        page: 1,
+        took_ms: 2,
+        hits: [
+          { id: '1', product_id: '1', product_type: 'simple', sku: 'SKU-1', rating: 4.8, review_count: 12, display_title: 'Simple Cream', url: '/p/1', price: 15, on_sale: false, in_stock: true },
+          { id: '2', product_id: '2', product_type: 'variable', display_title: 'Variable Cream', url: '/p/2', price: 20, on_sale: false, in_stock: true },
+        ],
+        facets: [
+          { field: 'facet_brand', counts: manyBrands },
+          { field: 'facet_attributes.color', counts: [{ value: 'Μαύρο', count: 2 }] },
+        ],
+      });
+    });
+
+    window.history.replaceState(null, '', '/?s=%CE%BA%CF%81%CE%AD%CE%BC%CE%B1');
+    document.body.innerHTML = '<div id="eureka-search-results" data-query="κρέμα"></div>';
+    const cfg = makeConfig({
+      isResultsPage: true,
+      ajaxUrl: '/?wc-ajax=%%endpoint%%',
+      showAddToCart: true,
+      showSku: true,
+      showRating: true,
+      attributeLabels: { color: 'Χρώμα' },
+    });
+    initResults(cfg, new SearchClient(cfg.gatewayUrl, cfg.publicKey, 1500));
+
+    await vi.waitFor(() => expect(document.querySelectorAll('.es-grid .es-card')).toHaveLength(2));
+    expect(document.querySelector('.es-card-sku')?.textContent).toContain('SKU-1');
+    expect(document.querySelector('.es-rating')?.textContent).toContain('4.8');
+    expect(document.querySelector('.es-facets')?.textContent).toContain('Χρώμα');
+
+    // Facet "Show more" expands from 8 -> 12
+    const moreBtn = document.querySelector<HTMLButtonElement>('.es-facets .es-facet-more')!;
+    expect(document.querySelectorAll('.es-facets input[data-facet-id^="facet_brand:"]')).toHaveLength(8);
+    moreBtn.click();
+    expect(document.querySelectorAll('.es-facets input[data-facet-id^="facet_brand:"]')).toHaveLength(12);
+
+    // AJAX Add-to-Cart button on simple product, link on variable product
+    const atcBtn = document.querySelector<HTMLButtonElement>('button.es-atc-btn')!;
+    expect(document.querySelector('a.es-atc-link')).not.toBeNull();
+    atcBtn.click();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/?wc-ajax=add_to_cart', expect.anything()));
+
+    // Zero-result recovery renders fallback_hits
+    const qIn = document.querySelector<HTMLInputElement>('#es-results-q')!;
+    qIn.value = 'empty';
+    document.querySelector<HTMLFormElement>('.es-results-form')!.dispatchEvent(new Event('submit'));
+    await vi.waitFor(() => expect(document.querySelector('.es-zero-recovery')).not.toBeNull());
+    expect(document.querySelector('.es-zero-recovery')?.textContent).toContain('Popular Cream');
+    window.localStorage?.clear?.();
+  });
 });

@@ -51,7 +51,19 @@ final class Hooks
         add_action('set_object_terms', [$this, 'onSetObjectTerms'], 10, 4);
         add_action('edited_term', [$this, 'onTermEdited'], 10, 3);
         add_action('delete_term', [$this, 'onTermDeleted'], 10, 5);
+        add_action('trp_save_editor_translations_regular_strings', [$this, 'onTranslatePressSave'], 10, 2);
         add_action('shutdown', [$this, 'flush'], 100);
+    }
+
+    public function onTranslatePressSave(mixed $updateStrings = null): void
+    {
+        if (!Config::syncEnabled()) {
+            return;
+        }
+        $ids = TranslatePress::productIdsForEditedStrings($updateStrings);
+        if ($ids) {
+            $this->dirty($ids);
+        }
     }
 
     // ---- product / variation saves ----
@@ -225,7 +237,7 @@ final class Hooks
 
     private function relevantTaxonomy(string $taxonomy): bool
     {
-        return $taxonomy === 'product_cat' || str_starts_with($taxonomy, 'pa_') || $taxonomy === Config::brandTaxonomy();
+        return $taxonomy === 'product_cat' || $taxonomy === 'product_tag' || str_starts_with($taxonomy, 'pa_') || $taxonomy === Config::brandTaxonomy();
     }
 
     public function onSetObjectTerms(int $objectId, $terms, $ttIds, string $taxonomy): void
@@ -313,14 +325,22 @@ final class Hooks
         }
         /** @var GatewayClient $gw */
         $gw = ($this->gateway)();
+        $touched = [];
         foreach ($ops as $id => $op) {
             try {
                 $p = $op === 'patch' ? wc_get_product($id) : null;
+                $docIds = TranslatePress::allDocIds($id);
                 if ($op === 'delete' || !$this->extractor->isIndexable($p ?: null)) {
-                    $gw->delete($id);
+                    foreach ($docIds as $docId) {
+                        $gw->delete($docId);
+                    }
                 } else {
-                    $gw->patch($id, $this->extractor->extractPatch($p));
+                    $patch = $this->extractor->extractPatch($p);
+                    foreach ($docIds as $docId) {
+                        $gw->patch($docId, $patch);
+                    }
                 }
+                $touched[] = $id;
             } catch (\RuntimeException $e) {
                 if ((int) $e->getCode() === 404) {
                     $this->dirty([$id]); // not indexed yet: full upsert
@@ -331,7 +351,14 @@ final class Hooks
                 State::error("fast lane #$id: " . $e->getMessage());
                 $rest = array_keys(array_slice($ops, array_search($id, array_keys($ops), true), null, true));
                 $this->dirty($rest, QueueStore::PRIORITY_HIGH);
-                return;
+                break;
+            }
+        }
+        if ($touched) {
+            try {
+                (new DriftDetector($this->store))->touch($touched);
+            } catch (\Throwable) {
+                // ignore when table absent
             }
         }
     }

@@ -5,11 +5,13 @@ namespace EurekaSearch\CLI;
 use EurekaSearch\Config;
 use EurekaSearch\State;
 use EurekaSearch\Sync\DirtyQueue;
+use EurekaSearch\Sync\DriftDetector;
 use EurekaSearch\Sync\GatewayClient;
 use EurekaSearch\Sync\Indexer;
 use EurekaSearch\Sync\ProductExtractor;
 use EurekaSearch\Sync\QueueStore;
 use EurekaSearch\Sync\TaxonomySync;
+use EurekaSearch\Sync\TranslatePress;
 use WP_CLI;
 
 /**
@@ -116,13 +118,22 @@ final class Commands
     }
 
     /**
-     * Compare indexed ids with WooCommerce: queue missing, delete orphans, refresh taxonomies.
+     * Compare indexed ids with WooCommerce: queue missing, delete orphans, scan ERP drift, refresh taxonomies.
      */
     public function reconcile(): void
     {
         $this->requireConfig();
         $r = Indexer::make()->reconcile();
-        WP_CLI::success(sprintf('local %d, indexed %d: %d missing queued, %d orphans deleted', $r['local'], $r['remote'], $r['missing'], $r['orphans']));
+        WP_CLI::success(sprintf('local %d, indexed %d: %d missing queued, %d orphans deleted, %d ERP drifted', $r['local'], $r['remote'], $r['missing'], $r['orphans'], $r['drifted'] ?? 0));
+    }
+
+    /**
+     * Scan published products for direct-SQL ERP price/stock/title drift and queue changed IDs.
+     */
+    public function delta(): void
+    {
+        $r = DriftDetector::make()->scan(true);
+        WP_CLI::success(sprintf('scanned %d products: %d drifted (%s)', $r['scanned'], $r['drifted'], $r['seeded'] ? 'baseline seeded' : 'delta scan'));
     }
 
     /**
@@ -154,10 +165,11 @@ final class Commands
             'sync_enabled' => Config::syncEnabled() ? 'yes' : 'NO (kill switch)',
             'reindexing' => State::reindexing() ? 'yes since ' . gmdate('c', (int) get_option(State::REINDEXING)) : 'no',
             'brand_taxonomy' => Config::brandTaxonomy() ?? '(none)',
+            'translatepress' => TranslatePress::isActive() ? implode(', ', TranslatePress::languages()) : 'off',
             'queue_depth' => (new QueueStore())->count(),
             'indexable_products' => count(Indexer::make()->indexableIds()),
         ];
-        foreach (['last_drain', 'last_reindex', 'last_reconcile', 'last_taxonomies', 'last_error', 'dropped'] as $k) {
+        foreach (['last_drain', 'last_delta', 'last_reindex', 'last_reconcile', 'last_taxonomies', 'last_error', 'dropped'] as $k) {
             if (isset($s[$k])) {
                 $at = $s[$k]['at'] ?? null;
                 unset($s[$k]['at']);

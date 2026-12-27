@@ -28,13 +28,17 @@ const NEG_TRIGGER = new Set(['χωρισ', 'choris', 'xoris', 'horis']);
 export const stemToken = (t: string): string => (isGreekWord(t) ? stemGreek(t) : t);
 
 /**
- * Greeklish key for the recall channel: phonetic canon of the Greek stem, one trailing vowel
- * dropped (length >= 5), so `αντηλιακή`, `antiliaki` and `antiliako` all land on `adiliak`.
- * Same function at index and query time. Queries run it with prefix search.
+ * Greeklish key for the recall channel: phonetic canon of the Greek stem, trailing vowel run
+ * dropped (length >= 5, stem >= 3), so `αντηλιακή`/`antiliaki`, `εργαλεία`/`ergaleia`/`ergalei`,
+ * and `παπούτσια`/`papoutsia` all converge. Same function at index and query time.
  */
 export function greeklishKey(token: string): string {
   const g = greeklish(stemToken(token));
-  return g.length >= 5 ? g.replace(/[aeiou]$/, '') : g;
+  if (g.length >= 5) {
+    const stripped = g.replace(/[aeiou]+$/, '');
+    if (stripped.length >= 3) return stripped;
+  }
+  return g;
 }
 
 function negations(tokens: string[]): { phrases: string[]; negated: string[]; consumed: Set<number> } {

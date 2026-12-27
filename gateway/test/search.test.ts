@@ -3,7 +3,7 @@ import { buildApp } from '../src/app.js';
 import { buildProductDoc, buildStockPatch } from '../src/document.js';
 import { SearchError, Searcher, buildChannels, buildIdentifierSearch, guardQuery, mergeChannels, validateFilter } from '../src/search.js';
 import { TenantRegistry } from '../src/tenants.js';
-import { type SearchHit, type SearchResult, type Typesense, TypesenseError } from '../src/typesense/client.js';
+import { type SearchHit, type SearchResult, Typesense, TypesenseError } from '../src/typesense/client.js';
 import { productSchema } from '../src/typesense/schema.js';
 import { analyze } from '../src/text/pipeline.js';
 
@@ -412,5 +412,82 @@ describe('facets & browse empty-focus', () => {
     );
     expect(out.explain?.matched_pins).toEqual(['p9', 'p5']);
     expect(out.response.hits.map((h) => h.id)).toEqual(['p9', 'p5', 'p1', 'p2']);
+  });
+
+  it('scopes products, taxonomies, and pins by TranslatePress lang and handles hide/boost/fallback', async () => {
+    const f = fake((s) => {
+      if (String(s.collection) === 'store_t_taxonomies') {
+        return { found: 1, hits: [{ document: { type: 'category', display_name: 'Sunscreen', url: '/en/c/sun', product_count: 5 } }] };
+      }
+      if (String(s.filter_by ?? '').includes('product_id:[')) {
+        return { found: 1, hits: [hit('99:en_US', { product_id: '99', lang: 'en_US' })] };
+      }
+      if (String(s.q) === '*') {
+        return { found: 2, hits: [hit('2:en_US', { product_id: '2', lang: 'en_US' }), hit('1:en_US', { product_id: '1', lang: 'en_US' })] };
+      }
+      return { found: 2, hits: [hit('1:en_US', { product_id: '1', lang: 'en_US' }), hit('2:en_US', { product_id: '2', lang: 'en_US' })] };
+    });
+    const out = await new Searcher(f.ts).search(
+      't',
+      {
+        q: 'sunscreen',
+        lang: 'en_US',
+        taxonomies: true,
+        popularQueries: ['sunscreen spf50', 'cleanser'],
+        rules: {
+          pins: [{ query: 'sunscreen', productIds: ['99'] }],
+          hides: [{ productIds: ['1'] }],
+          boosts: [{ field: 'brand', value: 'Caudalie', weight: 2.0 }],
+        },
+      },
+      true,
+    );
+    expect(f.calls[0]!.every((s) => String(s.filter_by ?? '').includes('lang:=`en_US`'))).toBe(true);
+    expect(out.response.hits.map((h) => h.id)).toEqual(['99:en_US', '2:en_US']);
+    expect(out.response.suggestions).toEqual(['sunscreen spf50']);
+    expect(out.explain?.matched_hides).toEqual(['1']);
+    expect(out.explain?.matched_boosts).toHaveLength(1);
+  });
+
+  it('returns fallback_hits on zero results when fallback=true', async () => {
+    const f = fake((s) => (String(s.q) === '*' ? res('pop1', 'pop2') : res()));
+    const out = await new Searcher(f.ts).search('t', { q: 'ανυπαρκτο', fallback: true });
+    expect(out.response.found).toBe(0);
+    expect(out.response.hits).toEqual([]);
+    expect(out.response.fallback_hits?.map((h) => h.id)).toEqual(['pop1', 'pop2']);
+  });
+
+  it('recovers sequentially when legacy collection lacks both tags_folded and facet_attributes.*', async () => {
+    const f = fake((s) => {
+      if (String(s.query_by ?? '').includes('tags_folded')) {
+        return { found: 0, hits: [], error: "Could not find a field named 'tags_folded' in the schema." };
+      }
+      if (String(s.facet_by ?? '').includes('facet_attributes.*')) {
+        return { found: 0, hits: [], error: 'Could not find a facet field for `facet_attributes.*` in the schema.' };
+      }
+      return { found: 2, hits: [hit('p1'), hit('p2')], facet_counts: [{ field_name: 'in_stock', counts: [{ value: 'true', count: 2 }] }] };
+    });
+    const out = await new Searcher(f.ts).search('t', { q: 'katsa', facets: true });
+    expect(out.response.found).toBe(2);
+    expect(out.response.facets).toEqual([{ field: 'in_stock', counts: [{ value: 'true', count: 2 }] }]);
+  });
+
+  it('Typesense client retries transient 503 on multiSearch but never retries 404', async () => {
+    let n = 0;
+    const ts = new Typesense({ url: 'http://ts', apiKey: 'k', retries: 2 }, async () => {
+      n++;
+      if (n === 1) return new Response('unavailable', { status: 503 });
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    });
+    await expect(ts.multiSearch([])).resolves.toEqual({ results: [] });
+    expect(n).toBe(2);
+
+    let m = 0;
+    const ts404 = new Typesense({ url: 'http://ts', apiKey: 'k', retries: 2 }, async () => {
+      m++;
+      return new Response('not found', { status: 404 });
+    });
+    await expect(ts404.patchDoc('c', '1', {})).rejects.toBeInstanceOf(TypesenseError);
+    expect(m).toBe(1);
   });
 });

@@ -17,6 +17,7 @@ export function openDb(path = process.env.DB_PATH ?? ':memory:'): DatabaseSync {
       event_type TEXT NOT NULL,
       query_norm TEXT NOT NULL,
       found INTEGER,
+      native_found INTEGER,
       clicked_id TEXT,
       position INTEGER,
       prev_query TEXT
@@ -43,5 +44,11 @@ export function openDb(path = process.env.DB_PATH ?? ':memory:'): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_rules_tenant_kind ON tenant_rules (tenant_id, kind);
   `);
+
+  // Non-destructive migration for existing production SQLite DBs
+  const cols = (db.prepare('PRAGMA table_info(search_events)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!cols.includes('native_found')) {
+    db.exec('ALTER TABLE search_events ADD COLUMN native_found INTEGER');
+  }
   return db;
 }

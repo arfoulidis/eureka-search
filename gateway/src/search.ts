@@ -1,7 +1,8 @@
-import { type TenantRules, expandSynonyms, matchPin, matchRedirect } from './rules.js';
+import { type BoostRule, type TenantRules, expandSynonyms, matchBoost, matchHide, matchPin, matchRedirect } from './rules.js';
 import type { SearchHit, SearchResult, Typesense } from './typesense/client.js';
 import { productsAlias, taxonomiesAlias } from './typesense/schema.js';
 import { isBarcode, looksLikeIdentifier, normalizeIdentifier } from './text/compound.js';
+import { fold } from './text/fold.js';
 import { layoutCandidate } from './text/keyboard.js';
 import { type Analysis, analyze } from './text/pipeline.js';
 
@@ -10,12 +11,15 @@ export const MAX_QUERY_TOKENS = 12;
 const CHANNEL_DEPTH = 60; // hits fetched per channel before merge
 const RRF_K = 10;
 const MIN_HITS = 3;
+const LANG_RE = /^[a-zA-Z0-9_-]{2,16}$/;
 
 const SORTS: Record<string, string> = {
   relevance: '',
   price_asc: 'price:asc',
   price_desc: 'price:desc',
   newest: 'created_at:desc',
+  rating_desc: 'rating:desc,review_count:desc',
+  popular: 'popularity_score:desc',
 };
 export type SortKey = keyof typeof SORTS;
 
@@ -25,10 +29,13 @@ export interface SearchParams {
   perPage?: number;
   filterBy?: string;
   sort?: SortKey;
+  lang?: string;
   /** also return top categories + brands (instant overlay) */
   taxonomies?: boolean;
   /** also return facet counts + stats (faceted results view) */
   facets?: boolean;
+  /** on zero results, return top in-stock popular products in `fallback_hits` */
+  fallback?: boolean;
   popularQueries?: string[];
   rules?: TenantRules;
 }
@@ -55,6 +62,8 @@ export interface SearchResponse {
   brands?: Array<Record<string, unknown>>;
   facets?: FacetGroup[];
   popular_queries?: string[];
+  suggestions?: string[];
+  fallback_hits?: Array<Record<string, unknown>>;
   relaxed?: boolean;
   corrected_from?: string;
   redirect?: { url: string; label?: string };
@@ -67,12 +76,14 @@ export interface Explain {
   matched_synonyms?: string[];
   matched_redirect?: { url: string; label?: string };
   matched_pins?: string[];
+  matched_hides?: string[];
+  matched_boosts?: BoostRule[];
   stages: Array<{ stage: string; ms: number; detail?: unknown }>;
   channels: Array<{ name: string; weight: number; request: unknown; found: number; hits: unknown[]; search_time_ms?: number }>;
 }
 
 const DISPLAY_FIELDS =
-  'id,display_title,display_brand,url,image_url,created_at,price,regular_price,on_sale,discount_percent,in_stock,stock_status,sku';
+  'id,product_id,lang,display_title,display_brand,product_type,url,image_url,created_at,price,regular_price,on_sale,discount_percent,in_stock,stock_status,sku,rating,review_count';
 
 export class SearchError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -87,6 +98,14 @@ export function guardQuery(q: string): string {
   if (!t) return '';
   const cut = t.slice(0, MAX_QUERY_CHARS);
   return cut.split(/\s+/).slice(0, MAX_QUERY_TOKENS).join(' ');
+}
+
+export function validateLang(lang?: string): string | undefined {
+  if (!lang) return undefined;
+  const trimmed = lang.trim();
+  if (!trimmed) return undefined;
+  if (!LANG_RE.test(trimmed)) throw new SearchError(400, `invalid lang: ${trimmed}`);
+  return trimmed;
 }
 
 /** Join adjacent pure-digit tokens (e.g. `katsavidi 884 11` -> `katsavidi 88411`) when combined length is 4..14. */
@@ -113,7 +132,7 @@ export function joinAdjacentDigits(tokens: string[]): string | null {
 
 const FILTER_FIELDS = new Set([
   'facet_categories', 'facet_brand', 'brand_folded', 'categories_folded', 'price', 'on_sale', 'in_stock',
-  'stock_status', 'regular_price', 'variants', 'facet_attributes',
+  'stock_status', 'regular_price', 'variants', 'facet_attributes', 'lang', 'rating',
 ]);
 
 /** Allow only whitelisted fields in client-supplied filter_by. Throws SearchError(400). */
@@ -130,6 +149,30 @@ export function validateFilter(f: string): string {
   return f;
 }
 
+const quoteTs = (v: string) => '`' + v.replace(/`/g, '') + '`';
+
+function combineFilters(...parts: Array<string | undefined>): string | undefined {
+  const clean = parts.map((p) => p?.trim()).filter((p): p is string => Boolean(p));
+  if (!clean.length) return undefined;
+  return clean.length === 1 ? clean[0] : clean.map((p) => `(${p})`).join(' && ');
+}
+
+function querySuggestions(q: string, popularQueries?: string[], limit = 4): string[] | undefined {
+  if (!q || !popularQueries?.length) return undefined;
+  const qf = fold(q).trim();
+  if (qf.length < 2) return undefined;
+  const out: string[] = [];
+  for (const pq of popularQueries) {
+    const pf = fold(pq).trim();
+    if (!pf || pf === qf) continue;
+    if (pf.startsWith(qf) || pf.includes(` ${qf}`)) {
+      out.push(pq);
+      if (out.length >= limit) break;
+    }
+  }
+  return out.length ? out : undefined;
+}
+
 // ---------- request building ----------
 
 function product(tenant: string, extra: Record<string, unknown>): Record<string, unknown> {
@@ -141,13 +184,18 @@ function product(tenant: string, extra: Record<string, unknown>): Record<string,
     min_len_1typo: 4,
     min_len_2typo: 8,
     drop_tokens_threshold: 0,
-    sort_by: '_text_match(buckets: 10):desc,in_stock:desc,popularity_score:desc',
+    sort_by: '_text_match(buckets: 30):desc,in_stock:desc,popularity_score:desc',
     ...extra,
   };
 }
 
 const FACET_BY = 'facet_categories,facet_brand,in_stock,on_sale,price,facet_attributes.*';
 const FACET_BY_BASE = 'facet_categories,facet_brand,in_stock,on_sale,price';
+const EXACT_QUERY_BY = 'title_folded,brand_folded,attributes_folded,categories_folded,tags_folded,short_description_folded';
+const EXACT_WEIGHTS = '100,70,40,15,15,6';
+const EXACT_TYPOS = '2,2,1,1,1,0';
+const GREEKLISH_QUERY_BY = 'title_greeklish,brand_greeklish,attributes_greeklish,categories_greeklish,tags_greeklish';
+const GREEKLISH_WEIGHTS = '65,35,20,10,10';
 
 function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
   if (!raw?.length) return [];
@@ -168,11 +216,11 @@ function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
 export function buildChannels(
   tenant: string,
   a: Analysis,
-  opts: { filterBy?: string; relaxed?: boolean; expansions?: string[]; facets?: boolean; depth?: number } = {},
+  opts: { filterBy?: string; relaxed?: boolean; expansions?: string[]; boosts?: BoostRule[]; facets?: boolean; depth?: number } = {},
 ): ChannelDef[] {
   const filter = opts.filterBy ? { filter_by: opts.filterBy } : {};
   const relaxed = opts.relaxed ? { drop_tokens_threshold: 1 } : {};
-  const facet = opts.facets ? { facet_by: FACET_BY, max_facet_values: 30 } : {};
+  const facet = opts.facets ? { facet_by: FACET_BY, max_facet_values: 50 } : {};
   const perPage = opts.depth ? { per_page: opts.depth } : {};
   const negating = a.negatedTokens.length > 0;
   // `χωρίς X`: do not search X positively; boost docs holding the negation phrase instead
@@ -187,9 +235,9 @@ export function buildChannels(
       weight: 1,
       search: product(tenant, {
         q: src.folded,
-        query_by: 'title_folded,brand_folded,attributes_folded,categories_folded,short_description_folded',
-        query_by_weights: '80,70,45,30,8',
-        num_typos: '2,2,1,1,0',
+        query_by: EXACT_QUERY_BY,
+        query_by_weights: EXACT_WEIGHTS,
+        num_typos: EXACT_TYPOS,
         prefix: true,
         ...perPage,
         ...filter,
@@ -214,8 +262,9 @@ export function buildChannels(
       weight: 0.45,
       search: product(tenant, {
         q: src.greeklish,
-        query_by: 'title_greeklish,brand_greeklish,attributes_greeklish,categories_greeklish',
-        query_by_weights: '35,28,22,18',
+        query_by: GREEKLISH_QUERY_BY,
+        query_by_weights: GREEKLISH_WEIGHTS,
+        min_len_1typo: 6,
         num_typos: 1,
         prefix: true,
         ...perPage,
@@ -248,9 +297,9 @@ export function buildChannels(
       weight: 0.65,
       search: product(tenant, {
         q: ea.folded,
-        query_by: 'title_folded,brand_folded,attributes_folded,categories_folded,short_description_folded',
-        query_by_weights: '80,70,45,30,8',
-        num_typos: '2,2,1,1,0',
+        query_by: EXACT_QUERY_BY,
+        query_by_weights: EXACT_WEIGHTS,
+        num_typos: EXACT_TYPOS,
         prefix: true,
         ...perPage,
         ...filter,
@@ -263,6 +312,20 @@ export function buildChannels(
         weight: 0.5,
         search: product(tenant, { q: ea.stemmed, query_by: 'title_stemmed', num_typos: 1, prefix: true, ...perPage, ...filter, ...relaxed }),
       });
+  }
+  for (const b of (opts.boosts ?? []).slice(0, 3)) {
+    const fieldName = b.field === 'brand' ? 'facet_brand' : 'facet_categories';
+    const boostFilter = combineFilters(opts.filterBy, `${fieldName}:=${quoteTs(b.value)}`);
+    ch.push({
+      name: `boost:${b.field}`,
+      weight: Math.max(0.1, Math.min(10, b.weight ?? 1.5)),
+      boostOnly: true,
+      search: product(tenant, {
+        q: '*',
+        ...(boostFilter && { filter_by: boostFilter }),
+        ...perPage,
+      }),
+    });
   }
   return ch;
 }
@@ -280,19 +343,20 @@ export function buildIdentifierSearch(
     prefix: false,
     per_page: 10,
     ...(opts.filterBy && { filter_by: opts.filterBy }),
-    ...(opts.facets && { facet_by: FACET_BY, max_facet_values: 30 }),
+    ...(opts.facets && { facet_by: FACET_BY, max_facet_values: 50 }),
   });
 }
 
-function taxonomySearches(tenant: string, a: Analysis): Record<string, unknown>[] {
+function taxonomySearches(tenant: string, a: Analysis, lang?: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  for (const type of ['category', 'brand'])
+  for (const type of ['category', 'brand']) {
+    const filterBy = combineFilters(`type:=${type}`, lang ? `lang:=${quoteTs(lang)}` : undefined);
     for (const [field, q] of [['name_folded', a.folded], ['name_greeklish', a.greeklish]] as const)
       out.push({
         collection: taxonomiesAlias(tenant),
         q,
         query_by: field,
-        filter_by: `type:=${type}`,
+        filter_by: filterBy,
         per_page: 4,
         num_typos: 1,
         prefix: true,
@@ -300,14 +364,15 @@ function taxonomySearches(tenant: string, a: Analysis): Record<string, unknown>[
         include_fields: 'type,display_name,url,image_url,product_count',
         _type: type, // stripped before send
       });
+  }
   return out;
 }
 
-function taxonomyBrowseSearches(tenant: string): Record<string, unknown>[] {
+function taxonomyBrowseSearches(tenant: string, lang?: string): Record<string, unknown>[] {
   return ['category', 'brand'].map((type) => ({
     collection: taxonomiesAlias(tenant),
     q: '*',
-    filter_by: `type:=${type}`,
+    filter_by: combineFilters(`type:=${type}`, lang ? `lang:=${quoteTs(lang)}` : undefined),
     sort_by: 'product_count:desc',
     per_page: 6,
     highlight_fields: 'none',
@@ -360,6 +425,8 @@ const SORT_CMP: Record<string, (a: Ranked, b: Ranked) => number> = {
   price_asc: (a, b) => num(a, 'price') - num(b, 'price'),
   price_desc: (a, b) => num(b, 'price') - num(a, 'price'),
   newest: (a, b) => num(b, 'created_at') - num(a, 'created_at'),
+  rating_desc: (a, b) => num(b, 'rating') - num(a, 'rating') || num(b, 'review_count') - num(a, 'review_count'),
+  popular: (a, b) => num(b, 'popularity_score') - num(a, 'popularity_score'),
 };
 
 const strip = ({ _type, ...rest }: Record<string, unknown>) => rest;
@@ -370,7 +437,7 @@ export class Searcher {
   async search(tenant: string, p: SearchParams, explain = false): Promise<{ response: SearchResponse; explain?: Explain }> {
     const t0 = performance.now();
     const stages: Explain['stages'] = [];
-    const stage = <T>(name: string, t: number, detail?: unknown): void => {
+    const stage = (name: string, t: number, detail?: unknown): void => {
       stages.push({ stage: name, ms: Math.round((performance.now() - t) * 100) / 100, detail });
     };
 
@@ -378,11 +445,19 @@ export class Searcher {
     const page = Math.max(1, Math.floor(p.page ?? 1));
     const perPage = Math.min(40, Math.max(0, Math.floor(p.perPage ?? 20)));
     const depth = Math.max(CHANNEL_DEPTH, Math.min(250, page * Math.max(1, perPage)));
-    const filterBy = p.filterBy ? validateFilter(p.filterBy) : undefined;
+    const lang = validateLang(p.lang);
+    const userFilter = p.filterBy ? validateFilter(p.filterBy) : undefined;
     const sortBy = SORTS[p.sort ?? 'relevance'];
     if (sortBy === undefined) throw new SearchError(400, `unknown sort: ${p.sort}`);
 
+    const hiddenIds = matchHide(q, p.rules?.hides);
+    const hiddenSet = new Set(hiddenIds);
+    const hideFilter = hiddenIds.length ? `id:!=[${hiddenIds.map(quoteTs).join(',')}]` : undefined;
+    const filterBy = combineFilters(userFilter, lang ? `lang:=${quoteTs(lang)}` : undefined, hideFilter);
+
     const ex: Explain = { analysis: analyze(q, 'query'), layout_candidate: layoutCandidate(q), stages, channels: [] };
+    if (hiddenIds.length) ex.matched_hides = hiddenIds;
+
     const finish = (
       r: Omit<SearchResponse, 'took_ms' | 'page' | 'q'> & { q?: string },
     ): { response: SearchResponse; explain?: Explain } => ({
@@ -390,7 +465,12 @@ export class Searcher {
       explain: explain ? ex : undefined,
     });
     const slice = (ranked: Ranked[]) => (perPage === 0 ? [] : ranked.slice((page - 1) * perPage, page * perPage).map((r) => r.doc));
-    if (!q) return this.browse(tenant, { page, perPage, filterBy, sortBy, taxonomies: p.taxonomies, facets: p.facets, popularQueries: p.popularQueries, finish, ex, stage });
+    if (!q) {
+      return this.browse(tenant, {
+        page, perPage, filterBy, lang, sortBy, taxonomies: p.taxonomies, facets: p.facets,
+        popularQueries: p.popularQueries, hiddenSet, finish, ex, stage,
+      });
+    }
     if (!ex.analysis.tokens.length) return finish({ found: 0, hits: [] }); // punctuation only
 
     const tRedir = performance.now();
@@ -409,9 +489,10 @@ export class Searcher {
       const r = results[0]!;
       this.record(ex, 'identifier', 1, req, r);
       stage('identifier', t, { found: r.found });
-      if (r.found > 0) {
+      const visible = (r.hits ?? []).map((h) => h.document).filter((d) => !this.isHidden(d, hiddenSet));
+      if (visible.length > 0) {
         const facets = p.facets ? formatFacets(r.facet_counts) : undefined;
-        return finish({ found: r.found, hits: r.hits.map((h) => h.document), ...(facets && { facets }) });
+        return finish({ found: r.found, hits: visible, ...(facets && { facets }) });
       }
     }
 
@@ -419,9 +500,12 @@ export class Searcher {
     let used = ex.analysis;
     const syn = expandSynonyms(used.folded, p.rules?.synonyms);
     if (syn.matched.length) ex.matched_synonyms = syn.matched;
-    const pinnedIds = !p.sort || p.sort === 'relevance' ? matchPin(q, p.rules?.pins) : [];
+    const pinnedIds = (!p.sort || p.sort === 'relevance' ? matchPin(q, p.rules?.pins) : []).filter((id) => !hiddenSet.has(id));
     if (pinnedIds.length) ex.matched_pins = pinnedIds;
-    let ranked = await this.run(tenant, used, { filterBy, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds }, ex, stage);
+    const boosts = !p.sort || p.sort === 'relevance' ? matchBoost(q, p.rules?.boosts) : [];
+    if (boosts.length) ex.matched_boosts = boosts;
+
+    let ranked = await this.run(tenant, used, { filterBy, lang, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds, boosts, hiddenSet }, ex, stage);
     let taxo = ranked.taxo;
     let facets = ranked.facets;
     let corrected_from: string | undefined;
@@ -431,7 +515,7 @@ export class Searcher {
     // wrong-layout input rarely matches anything; only correct a zero-result query (avoids bogus corrections)
     if (ranked.merged.length === 0 && ex.layout_candidate) {
       const alt = analyze(ex.layout_candidate, 'query');
-      const r2 = await this.run(tenant, alt, { filterBy, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth }, ex, stage, 'layout');
+      const r2 = await this.run(tenant, alt, { filterBy, lang, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, boosts, hiddenSet }, ex, stage, 'layout');
       if (r2.merged.length > ranked.merged.length) {
         ranked = r2;
         taxo = r2.taxo;
@@ -445,7 +529,7 @@ export class Searcher {
       const joined = joinAdjacentDigits(used.tokens);
       if (joined) {
         const alt = analyze(joined, 'query');
-        const rJoin = await this.run(tenant, alt, { filterBy, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds }, ex, stage, 'digit_join');
+        const rJoin = await this.run(tenant, alt, { filterBy, lang, sortBy, sortKey: p.sort, taxonomies: p.taxonomies, facets: p.facets, depth, expansions: syn.expansions, pinnedIds, boosts, hiddenSet }, ex, stage, 'digit_join');
         if (rJoin.merged.length > ranked.merged.length) {
           ranked = rJoin;
           taxo = rJoin.taxo ?? taxo;
@@ -461,7 +545,7 @@ export class Searcher {
       const alphaWords = used.tokens.filter((t) => /\p{L}/u.test(t) && t.length >= 3);
       const strong = alphaWords.length > 0 ? alphaWords : used.tokens.filter((t) => t.length >= 3 || /\d/.test(t));
       if (strong.length > 0) {
-        const r3 = await this.run(tenant, analyze(strong.join(' '), 'query'), { filterBy, sortBy, sortKey: p.sort, taxonomies: false, facets: p.facets, depth, relaxed: true }, ex, stage, 'relaxed');
+        const r3 = await this.run(tenant, analyze(strong.join(' '), 'query'), { filterBy, lang, sortBy, sortKey: p.sort, taxonomies: false, facets: p.facets, depth, relaxed: true, boosts, hiddenSet }, ex, stage, 'relaxed');
         if (r3.merged.length > ranked.merged.length) {
           ranked = r3;
           facets = r3.facets;
@@ -470,22 +554,50 @@ export class Searcher {
       }
     }
 
+    const found = Math.max(ranked.merged.length, ranked.maxFound);
+    const suggestions = querySuggestions(effectiveQ, p.popularQueries);
+    let fallback_hits: Array<Record<string, unknown>> | undefined;
+    if (found === 0 && p.fallback) {
+      const fbFilter = combineFilters('in_stock:=true', lang ? `lang:=${quoteTs(lang)}` : undefined, hideFilter);
+      const fbReq = product(tenant, {
+        q: '*',
+        per_page: 4,
+        sort_by: 'popularity_score:desc',
+        ...(fbFilter && { filter_by: fbFilter }),
+      });
+      try {
+        const fbRes = await this.execMultiSearch([fbReq]);
+        const hits = (fbRes.results[0]?.hits ?? []).map((h) => h.document).filter((d) => !this.isHidden(d, hiddenSet));
+        if (hits.length) fallback_hits = hits;
+      } catch {
+        // optional recovery never fails the search response
+      }
+    }
+
     return finish({
       q: effectiveQ,
-      found: Math.max(ranked.merged.length, ranked.maxFound),
+      found,
       hits: slice(ranked.merged),
       ...(taxo && { categories: taxo.categories, brands: taxo.brands }),
       ...(facets && { facets }),
+      ...(suggestions && { suggestions }),
+      ...(fallback_hits && { fallback_hits }),
       ...(relaxed && { relaxed }),
       ...(corrected_from && { corrected_from }),
     });
+  }
+
+  private isHidden(doc: Record<string, unknown>, hiddenSet: Set<string>): boolean {
+    if (!hiddenSet.size) return false;
+    return hiddenSet.has(String(doc.id ?? '')) || hiddenSet.has(String(doc.product_id ?? ''));
   }
 
   /** Empty query: match-all (facet/category pages & overlay empty-focus). Popularity order unless an explicit sort is set. */
   private async browse(
     tenant: string,
     o: {
-      page: number; perPage: number; filterBy?: string; sortBy?: string; taxonomies?: boolean; facets?: boolean; popularQueries?: string[];
+      page: number; perPage: number; filterBy?: string; lang?: string; sortBy?: string; taxonomies?: boolean; facets?: boolean; popularQueries?: string[];
+      hiddenSet: Set<string>;
       finish: (r: Omit<SearchResponse, 'took_ms' | 'page' | 'q'>) => { response: SearchResponse; explain?: Explain };
       ex: Explain; stage: (name: string, t: number, detail?: unknown) => void;
     },
@@ -496,9 +608,9 @@ export class Searcher {
       page: o.page,
       sort_by: o.sortBy || 'in_stock:desc,popularity_score:desc',
       ...(o.filterBy && { filter_by: o.filterBy }),
-      ...(o.facets && { facet_by: FACET_BY, max_facet_values: 30 }),
+      ...(o.facets && { facet_by: FACET_BY, max_facet_values: 50 }),
     });
-    const taxo = o.taxonomies ? taxonomyBrowseSearches(tenant) : [];
+    const taxo = o.taxonomies ? taxonomyBrowseSearches(tenant, o.lang) : [];
     const t = performance.now();
     const { results } = await this.execMultiSearch([req, ...taxo.map(strip)]);
     const r = results[0]!;
@@ -508,9 +620,10 @@ export class Searcher {
     const categories = taxo.length ? (results[1]?.hits ?? []).map((h) => h.document) : undefined;
     const brands = taxo.length ? (results[2]?.hits ?? []).map((h) => h.document) : undefined;
     const facets = o.facets ? formatFacets(r.facet_counts) : undefined;
+    const visibleHits = o.perPage === 0 ? [] : (r.hits ?? []).map((h) => h.document).filter((d) => !this.isHidden(d, o.hiddenSet));
     return o.finish({
       found: r.found,
-      hits: o.perPage === 0 ? [] : r.hits.map((h) => h.document),
+      hits: visibleHits,
       ...(taxo.length && { categories, brands }),
       ...(facets && { facets }),
       ...(o.popularQueries?.length && { popular_queries: o.popularQueries }),
@@ -518,11 +631,48 @@ export class Searcher {
   }
 
   private async execMultiSearch(searches: Array<Record<string, unknown>>): Promise<{ results: SearchResult[] }> {
-    const out = await this.ts.multiSearch(searches);
-    const missingAttrFacet = out.results.some((r) => typeof r?.error === 'string' && r.error.includes('facet_attributes.*'));
-    if (!missingAttrFacet) return out;
-    const stripped = searches.map((s) => (s.facet_by === FACET_BY ? { ...s, facet_by: FACET_BY_BASE } : s));
-    return this.ts.multiSearch(stripped);
+    let cur = searches;
+    let out = await this.ts.multiSearch(cur);
+    for (let pass = 0; pass < 3; pass++) {
+      const missingAttrFacet = out.results.some((r) => typeof r?.error === 'string' && r.error.includes('facet_attributes.*'));
+      const missingTagsField = out.results.some((r) => typeof r?.error === 'string' && (r.error.includes('tags_folded') || r.error.includes('tags_greeklish')));
+      const missingLangField = out.results.some((r) => typeof r?.error === 'string' && r.error.includes('lang'));
+      const missingRatingField = out.results.some((r) => typeof r?.error === 'string' && (r.error.includes('rating') || r.error.includes('review_count')));
+      if (!missingAttrFacet && !missingTagsField && !missingLangField && !missingRatingField) return out;
+
+      let changed = false;
+      cur = cur.map((s) => {
+        const next = { ...s };
+        if (missingAttrFacet && next.facet_by === FACET_BY) {
+          next.facet_by = FACET_BY_BASE;
+          changed = true;
+        }
+        if (missingTagsField && next.query_by === EXACT_QUERY_BY) {
+          next.query_by = 'title_folded,brand_folded,attributes_folded,categories_folded,short_description_folded';
+          next.query_by_weights = '100,70,40,15,6';
+          next.num_typos = '2,2,1,1,0';
+          changed = true;
+        }
+        if (missingTagsField && next.query_by === GREEKLISH_QUERY_BY) {
+          next.query_by = 'title_greeklish,brand_greeklish,attributes_greeklish,categories_greeklish';
+          next.query_by_weights = '65,35,20,10';
+          changed = true;
+        }
+        if (missingLangField && typeof next.filter_by === 'string' && /\blang:=/.test(next.filter_by)) {
+          next.filter_by = next.filter_by.replace(/\(?\blang:=`[^`]*`\)?\s*&&\s*|\s*&&\s*\(?\blang:=`[^`]*`\)?|\blang:=`[^`]*`/g, '').trim();
+          if (!next.filter_by) delete next.filter_by;
+          changed = true;
+        }
+        if (missingRatingField && typeof next.sort_by === 'string' && next.sort_by.includes('rating:')) {
+          next.sort_by = 'in_stock:desc,popularity_score:desc';
+          changed = true;
+        }
+        return next;
+      });
+      if (!changed) return out;
+      out = await this.ts.multiSearch(cur);
+    }
+    return out;
   }
 
   private record(ex: Explain, name: string, weight: number, req: unknown, r: SearchResult) {
@@ -535,22 +685,25 @@ export class Searcher {
   private async run(
     tenant: string,
     a: Analysis,
-    o: { filterBy?: string; sortBy?: string; sortKey?: string; taxonomies?: boolean; facets?: boolean; depth?: number; relaxed?: boolean; expansions?: string[]; pinnedIds?: string[] },
+    o: { filterBy?: string; lang?: string; sortBy?: string; sortKey?: string; taxonomies?: boolean; facets?: boolean; depth?: number; relaxed?: boolean; expansions?: string[]; pinnedIds?: string[]; boosts?: BoostRule[]; hiddenSet: Set<string> },
     ex: Explain,
     stage: (name: string, t: number, detail?: unknown) => void,
     label = 'main',
   ) {
-    const channels = buildChannels(tenant, a, { filterBy: o.filterBy, relaxed: o.relaxed, expansions: o.expansions, facets: o.facets, depth: o.depth });
+    const channels = buildChannels(tenant, a, { filterBy: o.filterBy, relaxed: o.relaxed, expansions: o.expansions, boosts: o.boosts, facets: o.facets, depth: o.depth });
     if (o.sortBy) for (const c of channels) c.search.sort_by = `${o.sortBy},_text_match:desc`; // explicit sort overrides relevance order
-    const taxo = o.taxonomies ? taxonomySearches(tenant, a) : [];
+    const taxo = o.taxonomies ? taxonomySearches(tenant, a, o.lang) : [];
     const pinSearch = o.pinnedIds?.length
       ? {
           collection: productsAlias(tenant),
           q: '*',
-          filter_by:
-            `id:[${o.pinnedIds.map((id) => '`' + id.replace(/`/g, '') + '`').join(',')}]` +
-            (o.filterBy ? ` && (${o.filterBy})` : ''),
-          per_page: o.pinnedIds.length,
+          filter_by: combineFilters(
+            o.lang
+              ? `(id:[${o.pinnedIds.map(quoteTs).join(',')}] || product_id:[${o.pinnedIds.map(quoteTs).join(',')}])`
+              : `id:[${o.pinnedIds.map(quoteTs).join(',')}]`,
+            o.filterBy,
+          ),
+          per_page: o.pinnedIds.length * 2,
           include_fields: DISPLAY_FIELDS,
           highlight_fields: 'none',
         }
@@ -577,19 +730,25 @@ export class Searcher {
     let merged = mergeChannels(
       channels.map((c, i) => ({ weight: c.weight, boostOnly: c.boostOnly, hits: results[i]?.hits ?? [] })),
       o.sortKey ? SORT_CMP[o.sortKey] : undefined,
-    );
+    ).filter((r) => !this.isHidden(r.doc, o.hiddenSet));
 
     if (pinSearch && o.pinnedIds?.length) {
       const pinRes = results[channels.length + taxo.length];
       if (pinRes && !pinRes.error && pinRes.hits?.length) {
-        const byId = new Map(pinRes.hits.map((h) => [String(h.document.id), h.document]));
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const h of pinRes.hits) {
+          if (this.isHidden(h.document, o.hiddenSet)) continue;
+          byId.set(String(h.document.id), h.document);
+          if (h.document.product_id) byId.set(String(h.document.product_id), h.document);
+        }
         const pinned: Ranked[] = [];
         const seen = new Set<string>();
         for (const id of o.pinnedIds) {
           const doc = byId.get(id);
-          if (doc && !seen.has(id)) {
-            seen.add(id);
-            pinned.push({ id, doc, score: Number.POSITIVE_INFINITY });
+          const docId = doc ? String(doc.id) : '';
+          if (doc && docId && !seen.has(docId)) {
+            seen.add(docId);
+            pinned.push({ id: docId, doc, score: Number.POSITIVE_INFINITY });
           }
         }
         if (pinned.length) {

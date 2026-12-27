@@ -1,4 +1,4 @@
-import { debounce, SearchClient } from './client';
+import { debounce, getRecentSearches, removeRecentSearch, saveRecentSearch, SearchClient } from './client';
 import { el, isSafeUrl, MIC_PATH, CLOSE_PATH, renderBanner, renderProductCard, svgIcon, announcePolite } from './render';
 import type { EurekaConfig, SearchResponse, TaxonomyHit } from './types';
 import { createVoiceController, isVoiceSupported } from './voice';
@@ -75,18 +75,42 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       return;
     }
 
+    const recent = !query ? getRecentSearches() : [];
     const popular = res.popular_queries?.length ? res.popular_queries : cfg.popularQueries;
+    const suggestions = res.suggestions ?? [];
     const cats = res.categories ?? [];
     const brands = res.brands ?? [];
     const hits = res.hits ?? [];
+    const fallbackHits = res.fallback_hits ?? [];
 
-    if (!query && !popular.length && !cats.length && !brands.length) {
+    if (!query && !recent.length && !popular.length && !cats.length && !brands.length) {
       setItems(navItems);
       return;
     }
 
     if (query && !hits.length && !cats.length && !brands.length) {
       container.appendChild(el('p', { class: 'es-empty' }, cfg.i18n.noResults));
+      if (popular.length) {
+        const list = el('div', { class: 'es-sug-list' });
+        for (const pq of popular.slice(0, 5)) {
+          const btn = el('button', { type: 'button', class: 'es-sug' }, pq);
+          btn.addEventListener('click', () => onPickQuery(pq));
+          navItems.push(btn);
+          list.appendChild(btn);
+        }
+        container.appendChild(el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.popular), list));
+      }
+      if (fallbackHits.length) {
+        const list = el('div', { class: 'es-ov-products' });
+        for (const fh of fallbackHits.slice(0, 4)) {
+          const card = renderProductCard(fh, '', cfg, true);
+          navItems.push(card);
+          list.appendChild(card);
+        }
+        container.appendChild(
+          el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.zeroFallbackHeading || cfg.i18n.products), list),
+        );
+      }
       announcePolite(cfg.i18n.noResults);
       setItems(navItems);
       return;
@@ -95,6 +119,26 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     const cols = el('div', { class: 'es-ov-cols' });
     const left = el('div', { class: 'es-ov-left' });
     let hasLeft = false;
+
+    if (!query && recent.length) {
+      hasLeft = true;
+      const list = el('div', { class: 'es-sug-list' });
+      for (const rq of recent) {
+        const wrap = el('span', { class: 'es-recent-chip' });
+        const btn = el('button', { type: 'button', class: 'es-sug' }, rq);
+        btn.addEventListener('click', () => onPickQuery(rq));
+        const rm = el('button', { type: 'button', class: 'es-recent-rm', 'aria-label': `${cfg.i18n.clear}: ${rq}` }, '×');
+        rm.addEventListener('click', (e) => {
+          e.stopPropagation();
+          removeRecentSearch(rq);
+          wrap.remove();
+        });
+        navItems.push(btn);
+        wrap.append(btn, rm);
+        list.appendChild(wrap);
+      }
+      left.appendChild(el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.recent || 'Recent'), list));
+    }
 
     if (!query && popular.length) {
       hasLeft = true;
@@ -106,6 +150,18 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
         list.appendChild(btn);
       }
       left.appendChild(el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.popular), list));
+    }
+
+    if (query && suggestions.length) {
+      hasLeft = true;
+      const list = el('div', { class: 'es-sug-list' });
+      for (const sq of suggestions) {
+        const btn = el('button', { type: 'button', class: 'es-sug' }, sq);
+        btn.addEventListener('click', () => onPickQuery(sq));
+        navItems.push(btn);
+        list.appendChild(btn);
+      }
+      left.appendChild(el('div', { class: 'es-ov-group' }, el('h3', { class: 'es-ov-heading' }, cfg.i18n.suggestions || cfg.i18n.popular), list));
     }
 
     const addTaxoGroup = (title: string, items: TaxonomyHit[]) => {
@@ -138,8 +194,9 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
         const card = renderProductCard(h, res.q || query, cfg, true);
         card.addEventListener('click', () => {
           flushSearchTrack();
+          if (query) saveRecentSearch(res.q || query);
           if (cfg.analyticsEnabled !== false && query) {
-            client.trackEvent({ type: 'click', q: res.q || query, product_id: h.id, position: idx + 1 });
+            client.trackEvent({ type: 'click', q: res.q || query, product_id: h.product_id ?? h.id, position: idx + 1 });
           }
         });
         navItems.push(card);
@@ -152,6 +209,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
           { class: 'es-view-all', href: searchUrlFor(query) },
           cfg.i18n.viewAll.replace('%d', String(res.found)),
         );
+        viewAll.addEventListener('click', () => saveRecentSearch(query));
         navItems.push(viewAll);
         right.appendChild(viewAll);
       }
@@ -219,7 +277,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     const runModalSearch = debounce(async (q: string) => {
       const trimmed = q.trim();
       try {
-        const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true });
+        const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true, fallback: Boolean(trimmed) });
         scheduleSearchTrack(trimmed ? (res.q || trimmed) : '', res.found);
         renderPanelContent(body, trimmed, res, (picked) => {
           input.value = picked;
@@ -236,6 +294,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     input.addEventListener('input', () => runModalSearch(input.value));
     form.addEventListener('submit', () => {
       flushSearchTrack();
+      if (input.value.trim()) saveRecentSearch(input.value.trim());
       if (activeTriggerInput) activeTriggerInput.value = input.value;
     });
 
@@ -256,7 +315,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     }
     const q = trigger.value.trim();
     try {
-      const res = await client.search('overlay', { q, perPage: q ? 6 : 0, taxonomies: true });
+      const res = await client.search('overlay', { q, perPage: q ? 6 : 0, taxonomies: true, fallback: Boolean(q) });
       if (modalBody) {
         renderPanelContent(modalBody, q, res, (picked) => {
           if (modalInput) {
@@ -377,7 +436,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     const executeQuery = async (q: string) => {
       const trimmed = q.trim();
       try {
-        const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true });
+        const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true, fallback: Boolean(trimmed) });
         gatewayFailed = false;
         activeIdx = -1;
         scheduleSearchTrack(trimmed ? (res.q || trimmed) : '', res.found);
@@ -446,6 +505,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     if (form) {
       form.addEventListener('submit', () => {
         flushSearchTrack();
+        if (input.value.trim()) saveRecentSearch(input.value.trim());
         if (gatewayFailed && !form.querySelector('input[name="eureka_fallback"]')) {
           form.appendChild(el('input', { type: 'hidden', name: 'eureka_fallback', value: '1' }));
         }

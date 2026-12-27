@@ -30,15 +30,14 @@ describe('Greek inflection convergence', () => {
     });
 });
 
-// Known Ntais/Lucene gaps (faithful port): -μα vs -ματα nouns and -ικη vs -ικα adjectives stem differently.
-// Prefix + folded channel soften this at query time. `it.fails` flips red if the gap is ever fixed.
-const KNOWN_GAPS: string[][] = [
-  ['φόρεμα', 'φορέματα'],
+// Fixed stemmer gaps: -μα/-ματα nouns and -ικη/-ικα adjectives now converge.
+const RESOLVED_GAPS: string[][] = [
+  ['φόρεμα', 'φορέματα', 'φορέματος', 'φορεμάτων'],
   ['συμπλήρωμα', 'συμπληρώματα'],
-  ['ενυδατική', 'ενυδατικά'],
+  ['ενυδατική', 'ενυδατικά', 'ενυδατικής'],
 ];
-describe('Known stemmer gaps', () => {
-  for (const g of KNOWN_GAPS) it.fails(g.join(' = '), () => expect(new Set(g.map(stem)).size).toBe(1));
+describe('Greek stemmer -μα/-ματα & -ική/-ικά convergence', () => {
+  for (const g of RESOLVED_GAPS) it(g.join(' = '), () => expect(new Set(g.map(stem)).size).toBe(1));
 });
 
 // Greeklish spellings per Greek word: all must canonicalize identically.
@@ -73,6 +72,14 @@ describe('greeklishKey (recall channel)', () => {
     expect(k).toBe('adiliak');
     for (const v of ['antiliaki', 'antiliako', 'antiliaka', 'adiliaki']) expect(greeklishKey(v)).toBe(k);
     expect(greeklishKey(fold('αντηλιακό'))).toBe(k);
+  });
+  it('Greeklish -ια/-εια plurals converge with Greek stems (ergaleia, papoutsia, kleidia, gantia)', () => {
+    expect(greeklishKey('ergaleia')).toBe(greeklishKey(fold('Εργαλεία')));
+    expect(greeklishKey('ergalei')).toBe(greeklishKey(fold('Εργαλεία')));
+    expect(greeklishKey('ergaleia')).toBe(greeklishKey(fold('Εργαλείων')));
+    expect(greeklishKey('papoutsia')).toBe(greeklishKey(fold('Παπούτσια')));
+    expect(greeklishKey('kleidia')).toBe(greeklishKey(fold('Κλειδιά')));
+    expect(greeklishKey('gantia')).toBe(greeklishKey(fold('Γάντια')));
   });
   it('short tokens untouched', () => expect(greeklishKey('spf')).toBe('spf'));
 });
