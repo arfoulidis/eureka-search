@@ -183,6 +183,17 @@ final class TranslatePress
                     $strings[] = (string) $v;
                 }
             }
+            foreach ((array) ($doc['variations'] ?? []) as $var) {
+                if (!is_array($var)) {
+                    continue;
+                }
+                foreach ($var as $vk => $vv) {
+                    if (in_array($vk, ['id', 'sku', 'in_stock'], true) || !is_string($vv) || $vv === '') {
+                        continue;
+                    }
+                    $strings[] = $vv;
+                }
+            }
         }
 
         foreach (self::secondaryLanguages() as $lang) {
@@ -210,6 +221,23 @@ final class TranslatePress
                         $attrs[$k] = array_map($tr, (array) $vals);
                     }
                     $copy['attributes'] = $attrs;
+                }
+                if (!empty($doc['variations']) && is_array($doc['variations'])) {
+                    $vars = [];
+                    foreach ($doc['variations'] as $var) {
+                        if (!is_array($var)) {
+                            continue;
+                        }
+                        $vCopy = $var;
+                        foreach ($var as $vk => $vv) {
+                            if (in_array($vk, ['id', 'sku', 'in_stock'], true) || !is_string($vv) || $vv === '') {
+                                continue;
+                            }
+                            $vCopy[$vk] = $tr($vv);
+                        }
+                        $vars[] = $vCopy;
+                    }
+                    $copy['variations'] = $vars;
                 }
                 if (!empty($doc['url'])) {
                     $copy['url'] = self::localizeUrl((string) $doc['url'], $lang);

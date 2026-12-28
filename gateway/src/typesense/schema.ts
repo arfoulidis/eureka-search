@@ -69,7 +69,6 @@ export function taxonomySchema(name: string) {
       { name: 'type', type: 'string', facet: true }, // 'category' | 'brand'
       { name: 'lang', type: 'string', facet: true, optional: true },
       { name: 'name_folded', type: 'string' },
-      { name: 'name_stemmed', type: 'string' },
       { name: 'name_greeklish', type: 'string' },
       { name: 'display_name', type: 'string', index: false },
       { name: 'url', type: 'string', index: false },

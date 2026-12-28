@@ -91,7 +91,11 @@ else
   echo "    Keeping existing gateway/tenants.json."
 fi
 
-# 3. Build and start Typesense + Gateway containers
+# 3. Ensure writable backup directory for gateway (UID 1000 = node) and start stack
+mkdir -p backups/sqlite
+chown -R 1000:1000 backups
+chmod 775 backups backups/sqlite
+
 echo "==> Starting Eureka Docker stack (typesense + gateway on 127.0.0.1:${GATEWAY_PORT})..."
 docker compose up -d --build
 

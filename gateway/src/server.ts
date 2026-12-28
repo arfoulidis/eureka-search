@@ -45,8 +45,9 @@ const reloadTenants = async () => {
 const runBackup = async () => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const snapshot = `${snapshotDir.replace(/\/+$/, '')}/ts-${stamp}`;
+  const onPruneError = (err: unknown, target: string) => app.log.warn({ err, target }, 'backup prune failed');
   await ts.snapshot(snapshot);
-  const prunedSnapshots = pruneBackups(snapshotHostDir, 'ts-', '', backupRetention);
+  const prunedSnapshots = pruneBackups(snapshotHostDir, 'ts-', '', backupRetention, onPruneError);
 
   let dbBackup: string | null = null;
   let prunedDbs = 0;
@@ -54,7 +55,7 @@ const runBackup = async () => {
     mkdirSync(dbBackupDir, { recursive: true });
     dbBackup = join(dbBackupDir, `eureka-${stamp}.db`);
     analytics.backupTo(dbBackup);
-    prunedDbs = pruneBackups(dbBackupDir, 'eureka-', '.db', backupRetention);
+    prunedDbs = pruneBackups(dbBackupDir, 'eureka-', '.db', backupRetention, onPruneError);
   }
 
   let offboxSynced = false;

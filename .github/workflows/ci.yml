@@ -35,8 +35,10 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
-      - name: PHP lint
-        run: find eureka-search-wp -name '*.php' -not -path '*/vendor/*' -print0 | xargs -0 -n1 php -l
+      - name: PHP lint & unit tests
+        run: |
+          find eureka-search-wp -name '*.php' -not -path '*/vendor/*' -print0 | xargs -0 -n1 php -l
+          php eureka-search-wp/tests/unit.php
       - name: Frontend typecheck, test, build & size check
         working-directory: eureka-search-wp
         run: |

@@ -1,6 +1,6 @@
 import { adjacentJoins, compoundForms, normalizeIdentifier } from './compound.js';
 import { STOPWORDS, fold, isGreekWord, parts, words } from './fold.js';
-import { greeklish } from './greeklish.js';
+import { GREEKLISH_SUFFIX, greeklish } from './greeklish.js';
 import { stemGreek } from './stemmer.js';
 
 export type Mode = 'index' | 'query';
@@ -26,8 +26,6 @@ const partsJoin = (w: string) => parts(w).join('');
 const NEG_TRIGGER = new Set(['χωρισ', 'choris', 'xoris', 'horis']);
 
 export const stemToken = (t: string): string => (isGreekWord(t) ? stemGreek(t) : t);
-
-const GREEKLISH_SUFFIX = /(?:i[ao]n|i[aeo]s|[aeio]s|[ao]n|us)$/;
 
 /**
  * Greeklish key for the recall channel: phonetic canon of the Greek stem, inflectional endings

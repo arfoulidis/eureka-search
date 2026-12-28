@@ -145,6 +145,12 @@ describe('highlightTitle & URL/filter helpers', () => {
     expect(buildFilterBy(state)).toBe(
       'facet_categories:[`Αντηλιακά`,`Πρόσωπο`] && facet_brand:[`Frezyderm`] && in_stock:=true && on_sale:=true && price:>=10 && price:<=25 && facet_attributes.spf:[`50+`]',
     );
+
+    // Explicit relevance must remain in the URL when store defaultSort is non-relevance
+    const relUrl = serializeUrlState({ ...state, sort: 'relevance' }, 'popular');
+    expect(relUrl).toContain('sort=relevance');
+    expect(parseUrlState(relUrl, '', 'popular').sort).toBe('relevance');
+    expect(serializeUrlState({ ...state, sort: 'popular' }, 'popular')).not.toContain('sort=');
   });
 });
 

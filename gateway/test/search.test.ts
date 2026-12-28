@@ -531,4 +531,39 @@ describe('facets & browse empty-focus', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('sort=popular includes popularity_score and orders merged hits by popularity_score desc', async () => {
+    const f = fake(() => ({
+      found: 3,
+      hits: [
+        hit('low', { popularity_score: 0.5 }),
+        hit('top', { popularity_score: 5.2 }),
+        hit('mid', { popularity_score: 2.1 }),
+      ],
+    }));
+    const out = await new Searcher(f.ts).search('t', { q: 'κρεμα', sort: 'popular' });
+    expect(String(f.calls[0]![0]!.include_fields)).toContain('popularity_score');
+    expect(out.response.hits.map((h) => h.id)).toEqual(['top', 'mid', 'low']);
+  });
+
+  it('validateFilter rejects unbalanced parentheses and unclosed backticks while allowing balanced groups', () => {
+    expect(validateFilter('(in_stock:=true && price:<50)')).toBeTruthy();
+    expect(validateFilter('facet_brand:[`Brand (Pro)`] && in_stock:=true')).toBeTruthy();
+    expect(() => validateFilter('in_stock:=true) || (in_stock:=true')).toThrow(SearchError);
+    expect(() => validateFilter('(in_stock:=true')).toThrow(SearchError);
+    expect(() => validateFilter('facet_brand:[`unclosed')).toThrow(SearchError);
+  });
+
+  it('Typesense.deleteDocs chunks large id arrays into URL-safe batches and sums deleted counts', async () => {
+    const urls: string[] = [];
+    const ts = new Typesense({ url: 'http://ts', apiKey: 'k' }, async (u) => {
+      urls.push(String(u));
+      return new Response(JSON.stringify({ num_deleted: 100 }), { status: 200 });
+    });
+    const ids = Array.from({ length: 350 }, (_, i) => `${i + 1}:en_US`);
+    const deleted = await ts.deleteDocs('store_t_products', ids);
+    expect(urls).toHaveLength(3);
+    expect(deleted).toBe(300);
+    for (const u of urls) expect(u.length).toBeLessThan(4000);
+  });
 });

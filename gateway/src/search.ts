@@ -83,7 +83,7 @@ export interface Explain {
 }
 
 const DISPLAY_FIELDS =
-  'id,product_id,lang,display_title,display_brand,product_type,url,image_url,created_at,price,regular_price,on_sale,discount_percent,in_stock,stock_status,sku,rating,review_count';
+  'id,product_id,lang,display_title,display_brand,product_type,url,image_url,created_at,price,regular_price,on_sale,discount_percent,in_stock,stock_status,sku,rating,review_count,popularity_score';
 
 export class SearchError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -155,8 +155,21 @@ const FILTER_FIELDS = new Set([
 /** Allow only whitelisted fields in client-supplied filter_by. Throws SearchError(400). */
 export function validateFilter(f: string): string {
   if (f.length > 500) throw new SearchError(400, 'filter_by too long');
+  if ((f.match(/`/g)?.length ?? 0) % 2 !== 0) {
+    throw new SearchError(400, 'unclosed backtick in filter_by');
+  }
+  const noQuotes = f.replace(/`[^`]*`/g, '``');
   // nested groups: variants.{color:=X && size:=M} / facet_attributes.{...} - inner names are free-form identifiers
-  const outer = f.replace(/(variants|facet_attributes)\.\{[^{}]*\}/g, '$1').replace(/`[^`]*`/g, '``');
+  const outer = noQuotes.replace(/(variants|facet_attributes)\.\{[^{}]*\}/g, '$1');
+  let depth = 0;
+  for (const ch of outer) {
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth < 0) throw new SearchError(400, 'unbalanced parentheses in filter_by');
+    }
+  }
+  if (depth !== 0) throw new SearchError(400, 'unbalanced parentheses in filter_by');
   for (const m of outer.matchAll(/([\p{L}_][\p{L}\p{N}_.-]*)\s*:/gu)) {
     const field = m[1]!;
     if (!FILTER_FIELDS.has(field) && !/^facet_attributes\.[\p{L}\p{N}_-]+$/u.test(field)) {

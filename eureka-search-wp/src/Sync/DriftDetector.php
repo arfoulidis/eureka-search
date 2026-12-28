@@ -40,15 +40,10 @@ final class DriftDetector
 ) $charset;");
     }
 
-    public function uninstall(): void
-    {
-        global $wpdb;
-        $wpdb->query("DROP TABLE IF EXISTS {$this->table}");
-    }
-
     /**
      * Scan published products for SQL-level changes and queue drifted IDs.
      * On first run (empty table), seeds baseline fingerprints without re-queueing the whole catalog.
+     * Drifted fingerprints are only updated by touch() after sync succeeds, so failed syncs are retried.
      *
      * @return array{scanned:int, drifted:int, seeded:bool}
      */
@@ -63,31 +58,21 @@ final class DriftDetector
         $stored = $this->loadStored();
         $seeded = empty($stored);
         $drifted = [];
-        $upserts = [];
 
-        foreach ($current as $id => $fp) {
-            if (!isset($stored[$id])) {
-                $upserts[$id] = $fp;
-                if (!$seeded) {
+        if ($seeded) {
+            if ($current) {
+                $this->save($current);
+            }
+        } else {
+            foreach ($current as $id => $fp) {
+                if (!isset($stored[$id]) || $stored[$id] !== $fp) {
                     $drifted[] = $id;
                 }
-            } elseif ($stored[$id] !== $fp) {
-                $upserts[$id] = $fp;
-                $drifted[] = $id;
             }
-        }
-
-        // Prune deleted/unpublished products from fingerprints table
-        $removed = array_diff(array_keys($stored), array_keys($current));
-        if ($removed) {
-            $this->delete($removed);
-            if (!$seeded) {
+            $removed = array_diff(array_keys($stored), array_keys($current));
+            if ($removed) {
                 $drifted = array_merge($drifted, $removed);
             }
-        }
-
-        if ($upserts) {
-            $this->save($upserts);
         }
 
         $drifted = array_values(array_unique(array_map('intval', $drifted)));
@@ -126,20 +111,23 @@ final class DriftDetector
     {
         global $wpdb;
         $whereIds = '';
+        $whereParents = '';
         if ($onlyIds !== null) {
             if (!$onlyIds) {
                 return [];
             }
-            $whereIds = ' AND p.ID IN (' . implode(',', array_map('intval', $onlyIds)) . ')';
+            $in = implode(',', array_map('intval', $onlyIds));
+            $whereIds = " AND p.ID IN ({$in})";
+            $whereParents = " AND v.post_parent IN ({$in})";
         }
         $rows = $wpdb->get_results(
             "SELECT
                 p.ID,
                 p.post_title,
                 p.post_modified_gmt,
-                MAX(CASE WHEN pm.meta_key = '_price' THEN pm.meta_value END) AS price,
-                MAX(CASE WHEN pm.meta_key = '_regular_price' THEN pm.meta_value END) AS reg_price,
-                MAX(CASE WHEN pm.meta_key = '_sale_price' THEN pm.meta_value END) AS sale_price,
+                GROUP_CONCAT(DISTINCT CASE WHEN pm.meta_key = '_price' THEN pm.meta_value END ORDER BY pm.meta_value SEPARATOR ',') AS price,
+                GROUP_CONCAT(DISTINCT CASE WHEN pm.meta_key = '_regular_price' THEN pm.meta_value END ORDER BY pm.meta_value SEPARATOR ',') AS reg_price,
+                GROUP_CONCAT(DISTINCT CASE WHEN pm.meta_key = '_sale_price' THEN pm.meta_value END ORDER BY pm.meta_value SEPARATOR ',') AS sale_price,
                 MAX(CASE WHEN pm.meta_key = '_stock_status' THEN pm.meta_value END) AS stock_status,
                 MAX(CASE WHEN pm.meta_key = '_sku' THEN pm.meta_value END) AS sku,
                 MAX(CASE WHEN pm.meta_key = 'total_sales' THEN pm.meta_value END) AS total_sales,
@@ -152,6 +140,26 @@ final class DriftDetector
              GROUP BY p.ID",
             ARRAY_A
         );
+
+        $varRows = $wpdb->get_results(
+            "SELECT
+                v.post_parent AS parent_id,
+                GROUP_CONCAT(
+                    CONCAT(v.ID, ':', COALESCE(v.post_modified_gmt, ''), ':', COALESCE(vm.meta_key, ''), '=', COALESCE(vm.meta_value, ''))
+                    ORDER BY v.ID, vm.meta_key SEPARATOR ';'
+                ) AS var_sig
+             FROM {$wpdb->posts} v
+             LEFT JOIN {$wpdb->postmeta} vm
+               ON vm.post_id = v.ID
+              AND vm.meta_key IN ('_price','_regular_price','_sale_price','_stock_status','_sku')
+             WHERE v.post_type = 'product_variation' AND v.post_status = 'publish'{$whereParents}
+             GROUP BY v.post_parent",
+            ARRAY_A
+        );
+        $varSigs = [];
+        foreach ((array) $varRows as $vr) {
+            $varSigs[(int) $vr['parent_id']] = (string) ($vr['var_sig'] ?? '');
+        }
 
         $out = [];
         foreach ((array) $rows as $r) {
@@ -166,6 +174,7 @@ final class DriftDetector
                 (string) ($r['sku'] ?? ''),
                 (string) ($r['total_sales'] ?? ''),
                 (string) ($r['avg_rating'] ?? ''),
+                $varSigs[$id] ?? '',
             ]);
             $out[$id] = md5($payload);
         }

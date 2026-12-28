@@ -181,74 +181,120 @@ final class Indexer
      */
     public function reindexStep(int $batch = 200, float $budgetSeconds = 15.0): array
     {
-        $batch = max(1, $batch);
-        $state = get_option(State::REINDEX_STATE, null);
-        if (!is_array($state) || empty($state['collection'])) {
-            if (State::reindexing()) {
-                return ['status' => 'busy'];
-            }
-            update_option(State::REINDEXING, time(), true);
-            $collection = $this->gateway->reindexStart();
-            $state = [
-                'collection' => $collection,
-                'started_at' => QueueStore::now(),
-                'last_id' => 0,
-                'indexed' => 0,
-                'skipped' => 0,
-                't0' => microtime(true),
-            ];
-            update_option(State::REINDEX_STATE, $state, false);
-        } else {
-            // Refresh heartbeat so long multi-step reindexes never lose the lock
-            update_option(State::REINDEXING, time(), true);
+        $lock = $this->acquireReindexLock();
+        if ($lock === false) {
+            return ['status' => 'busy'];
         }
-
-        $collection = (string) $state['collection'];
-        $tickStart = microtime(true);
         try {
-            $hasMore = false;
-            do {
-                $chunk = $this->indexableIdsAfter((int) $state['last_id'], $batch);
-                if ($chunk) {
-                    $r = $this->indexChunk($chunk, $collection);
-                    $state['indexed'] += $r['indexed'];
-                    $state['skipped'] += $r['skipped'];
-                    $state['last_id'] = (int) end($chunk);
+            $batch = max(1, $batch);
+            $state = get_option(State::REINDEX_STATE, null);
+            $isActive = State::reindexing();
+            // Discard stale state from a crashed reindex whose lock expired
+            if (is_array($state) && !$isActive) {
+                if (!empty($state['collection'])) {
+                    try {
+                        $this->gateway->reindexAbort((string) $state['collection']);
+                    } catch (\Throwable) {
+                        // ignore if already dropped
+                    }
                 }
-                $hasMore = count($chunk) === $batch;
-                if ($hasMore) {
-                    update_option(State::REINDEX_STATE, $state, false);
-                    update_option(State::REINDEXING, time(), true);
+                delete_option(State::REINDEX_STATE);
+                $state = null;
+            }
+            if (!is_array($state) || empty($state['collection'])) {
+                if ($isActive) {
+                    return ['status' => 'busy'];
                 }
-            } while ($hasMore && (microtime(true) - $tickStart) < $budgetSeconds);
-
-            if ($hasMore) {
-                if (function_exists('as_enqueue_async_action')) {
-                    // Distinct cursor arg so Action Scheduler `$unique = true` never collides with the in-progress action
-                    as_enqueue_async_action(\EurekaSearch\Plugin::REINDEX, ['after' => (int) $state['last_id']], \EurekaSearch\Plugin::GROUP, true);
-                }
-                return ['status' => 'running', 'indexed' => $state['indexed'], 'skipped' => $state['skipped'], 'last_id' => $state['last_id']];
+                update_option(State::REINDEXING, time(), true);
+                $collection = $this->gateway->reindexStart();
+                $state = [
+                    'collection' => $collection,
+                    'started_at' => QueueStore::now(),
+                    'last_id' => 0,
+                    'indexed' => 0,
+                    'skipped' => 0,
+                    't0' => microtime(true),
+                ];
+                update_option(State::REINDEX_STATE, $state, false);
+            } else {
+                // Refresh heartbeat so long multi-step reindexes never lose the lock
+                update_option(State::REINDEXING, time(), true);
             }
 
-            $result = ['indexed' => (int) $state['indexed'], 'skipped' => (int) $state['skipped'], 'dry_run' => false];
-            $result += $this->gateway->reindexFinish($collection, (int) $state['indexed']);
-            $this->store->ackBefore((int) $state['started_at']);
-            $result['taxonomies'] = (new TaxonomySync($this->gateway))->push();
-            $result['seconds'] = round(microtime(true) - (float) $state['t0'], 2);
-            delete_option(State::REINDEX_STATE);
-            delete_option(State::REINDEXING);
-            State::record('last_reindex', $result);
-            return ['status' => 'done'] + $result;
-        } catch (\Throwable $e) {
+            $collection = (string) $state['collection'];
+            $tickStart = microtime(true);
             try {
-                $this->gateway->reindexAbort($collection);
-            } catch (\Throwable) {
-                // keep original error
+                $hasMore = false;
+                do {
+                    $chunk = $this->indexableIdsAfter((int) $state['last_id'], $batch);
+                    if ($chunk) {
+                        $r = $this->indexChunk($chunk, $collection);
+                        $state['indexed'] += $r['indexed'];
+                        $state['skipped'] += $r['skipped'];
+                        $state['last_id'] = (int) end($chunk);
+                    }
+                    $hasMore = count($chunk) === $batch;
+                    if ($hasMore) {
+                        update_option(State::REINDEX_STATE, $state, false);
+                        update_option(State::REINDEXING, time(), true);
+                    }
+                } while ($hasMore && (microtime(true) - $tickStart) < $budgetSeconds);
+
+                if ($hasMore) {
+                    if (function_exists('as_enqueue_async_action')) {
+                        // Distinct cursor arg so Action Scheduler `$unique = true` never collides with the in-progress action
+                        as_enqueue_async_action(\EurekaSearch\Plugin::REINDEX, ['after' => (int) $state['last_id']], \EurekaSearch\Plugin::GROUP, true);
+                    }
+                    return ['status' => 'running', 'indexed' => $state['indexed'], 'skipped' => $state['skipped'], 'last_id' => $state['last_id']];
+                }
+
+                $result = ['indexed' => (int) $state['indexed'], 'skipped' => (int) $state['skipped'], 'dry_run' => false];
+                $result += $this->gateway->reindexFinish($collection, (int) $state['indexed']);
+                $this->store->ackBefore((int) $state['started_at']);
+                $result['taxonomies'] = (new TaxonomySync($this->gateway))->push();
+                $result['seconds'] = round(microtime(true) - (float) $state['t0'], 2);
+                delete_option(State::REINDEX_STATE);
+                delete_option(State::REINDEXING);
+                State::record('last_reindex', $result);
+                return ['status' => 'done'] + $result;
+            } catch (\Throwable $e) {
+                try {
+                    $this->gateway->reindexAbort($collection);
+                } catch (\Throwable) {
+                    // keep original error
+                }
+                delete_option(State::REINDEX_STATE);
+                delete_option(State::REINDEXING);
+                State::error('reindex: ' . $e->getMessage());
+                throw $e;
             }
-            delete_option(State::REINDEX_STATE);
-            delete_option(State::REINDEXING);
-            State::error('reindex: ' . $e->getMessage());
-            throw $e;
+        } finally {
+            if (is_string($lock)) {
+                $this->releaseReindexLock($lock);
+            }
+        }
+    }
+
+    /** Non-blocking MySQL advisory lock preventing overlapping Action Scheduler reindex workers. */
+    private function acquireReindexLock(): string|false|null
+    {
+        global $wpdb;
+        if (!isset($wpdb)) {
+            return null;
+        }
+        $name = 'eureka_reindex_' . md5((string) $wpdb->prefix);
+        $got = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $name));
+        if ($got === null) {
+            return null;
+        }
+        return (int) $got === 1 ? $name : false;
+    }
+
+    private function releaseReindexLock(string $name): void
+    {
+        global $wpdb;
+        if (isset($wpdb)) {
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
         }
     }
 

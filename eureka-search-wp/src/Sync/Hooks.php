@@ -159,6 +159,7 @@ final class Hooks
             $this->fast($post->ID, 'delete');
             $this->dirtyGroupedParents($post->ID);
         } elseif ($post->post_type === 'product' && $new === 'publish') {
+            $this->dirty([$post->ID]);
             $this->dirtyGroupedParents($post->ID);
         } elseif ($post->post_type === 'product_variation' && $post->post_parent) {
             $this->dirty([(int) $post->post_parent]);
@@ -237,7 +238,11 @@ final class Hooks
 
     private function relevantTaxonomy(string $taxonomy): bool
     {
-        return $taxonomy === 'product_cat' || $taxonomy === 'product_tag' || str_starts_with($taxonomy, 'pa_') || $taxonomy === Config::brandTaxonomy();
+        return $taxonomy === 'product_cat'
+            || $taxonomy === 'product_tag'
+            || $taxonomy === 'product_visibility'
+            || str_starts_with($taxonomy, 'pa_')
+            || $taxonomy === Config::brandTaxonomy();
     }
 
     public function onSetObjectTerms(int $objectId, $terms, $ttIds, string $taxonomy): void

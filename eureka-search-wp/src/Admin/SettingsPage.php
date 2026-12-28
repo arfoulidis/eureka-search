@@ -56,7 +56,10 @@ final class SettingsPage
             // blank password field = keep the stored key
             'ingest_key' => ($k = sanitize_text_field((string) ($in['ingest_key'] ?? ''))) !== '' ? $k : (string) ($old['ingest_key'] ?? ''),
             'brand_taxonomy' => sanitize_key((string) ($in['brand_taxonomy'] ?? '')),
-            'gtin_meta_keys' => implode(',', array_filter(array_map('sanitize_key', explode(',', (string) ($in['gtin_meta_keys'] ?? ''))))),
+            'gtin_meta_keys' => implode(',', array_filter(array_map(
+                static fn (string $k): string => (string) preg_replace('/[^A-Za-z0-9_-]/', '', trim($k)),
+                explode(',', (string) ($in['gtin_meta_keys'] ?? ''))
+            ))),
             'search_selector' => sanitize_text_field((string) ($in['search_selector'] ?? '')),
             'popular_queries' => sanitize_text_field((string) ($in['popular_queries'] ?? '')),
             'default_sort' => $sort,

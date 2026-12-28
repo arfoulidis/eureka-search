@@ -32,7 +32,7 @@ export function initResults(cfg: EurekaConfig, client: SearchClient): void {
   const updateState = (patch: Partial<FilterState>, pushHistory = true) => {
     state = { ...state, ...patch };
     if (pushHistory) {
-      window.history.pushState(null, '', serializeUrlState(state));
+      window.history.pushState(null, '', serializeUrlState(state, defaultSort));
     }
     void load();
   };

@@ -1,11 +1,8 @@
-import { greeklish } from '../../../gateway/src/text/greeklish';
+import { fold as foldGreek } from '../../../gateway/src/text/fold';
+import { GREEKLISH_SUFFIX, greeklish } from '../../../gateway/src/text/greeklish';
 import type { FilterState, SortKey } from './types';
 
-export function foldGreek(s: string): string {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ς/g, 'σ');
-}
-
-const GREEKLISH_SUFFIX = /(?:i[ao]n|i[aeo]s|[aeio]s|[ao]n|us)$/;
+export { foldGreek };
 
 function greeklishCanon(foldedToken: string): string {
   const g = greeklish(foldedToken);
@@ -194,7 +191,7 @@ export function parseUrlState(search: string, fallbackQuery = '', defaultSort: S
   };
 }
 
-export function serializeUrlState(state: FilterState): string {
+export function serializeUrlState(state: FilterState, defaultSort: SortKey = 'relevance'): string {
   const p = new URLSearchParams();
   p.set('s', state.q);
   for (const c of state.categories) p.append('cat', c);
@@ -206,7 +203,7 @@ export function serializeUrlState(state: FilterState): string {
   if (state.onSale) p.set('on_sale', '1');
   if (state.minPrice !== undefined && Number.isFinite(state.minPrice)) p.set('min_price', String(state.minPrice));
   if (state.maxPrice !== undefined && Number.isFinite(state.maxPrice)) p.set('max_price', String(state.maxPrice));
-  if (state.sort !== 'relevance') p.set('sort', state.sort);
+  if (state.sort !== defaultSort) p.set('sort', state.sort);
   if (state.page > 1) p.set('page', String(state.page));
   return `?${p.toString()}`;
 }

@@ -12,3 +12,4 @@ delete_transient('eureka_search_schedules_ok');
 delete_transient('eureka_search_fast_down');
 delete_transient('eureka_search_has_grouped');
 delete_transient('eureka_search_var_attrs');
+delete_transient('eureka_search_update_manifest');

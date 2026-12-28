@@ -60,6 +60,8 @@ function latinCanon(w: string): string {
     .replace(/([bcdfghjklmnpqrstvwxz])\1/g, '$1');
 }
 
+export const GREEKLISH_SUFFIX = /(?:i[ao]n|i[aeo]s|[aeio]s|[ao]n|us)$/;
+
 export function greeklish(token: string): string {
   const latin = isGreekWord(token) ? transliterate(token) : token;
   return latinCanon(latin);

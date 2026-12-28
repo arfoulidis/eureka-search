@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { BoostRule, HideRule, MatchMode, PinRule, RedirectRule, SynonymRule, TenantRules } from './rules.js';
 import { fold } from './text/fold.js';
 
@@ -120,8 +120,24 @@ export class AnalyticsStore {
   private dedup = new Map<string, number>();
   private rulesCache = new Map<string, TenantRules>();
   private popularCache = new Map<string, { at: number; queries: string[] }>();
+  private readonly stmtDaily: StatementSync;
+  private readonly stmtEvent: StatementSync;
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    this.stmtDaily = db.prepare(`
+      INSERT INTO daily_stats (tenant_id, day, searches, zero_results, clicks, reformulations)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id, day) DO UPDATE SET
+        searches = searches + excluded.searches,
+        zero_results = zero_results + excluded.zero_results,
+        clicks = clicks + excluded.clicks,
+        reformulations = reformulations + excluded.reformulations
+    `);
+    this.stmtEvent = db.prepare(`
+      INSERT INTO search_events (tenant_id, day, ts, event_type, query_norm, found, native_found, clicked_id, position, prev_query)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+  }
 
   /** Returns false if dropped (empty or duplicate spam within window). */
   recordEvent(
@@ -179,39 +195,25 @@ export class AnalyticsStore {
     const dClick = ev.type === 'click' ? 1 : 0;
     const dReform = ev.type === 'reformulation' || emitReformulation ? 1 : 0;
 
-    this.db.prepare(`
-      INSERT INTO daily_stats (tenant_id, day, searches, zero_results, clicks, reformulations)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(tenant_id, day) DO UPDATE SET
-        searches = searches + excluded.searches,
-        zero_results = zero_results + excluded.zero_results,
-        clicks = clicks + excluded.clicks,
-        reformulations = reformulations + excluded.reformulations
-    `).run(tenantId, day, dSearch, dZero, dClick, dReform);
-
-    if (sensitive) return true;
-
-    const ins = this.db.prepare(`
-      INSERT INTO search_events (tenant_id, day, ts, event_type, query_norm, found, native_found, clicked_id, position, prev_query)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
     const storedType = isZero && ev.type === 'search' ? 'zero_result' : ev.type;
-    ins.run(
-      tenantId,
-      day,
-      nowSec,
-      storedType,
-      qNorm,
-      ev.found !== undefined ? Math.max(0, Math.min(1_000_000, Math.floor(ev.found))) : null,
-      ev.native_found !== undefined ? Math.max(0, Math.min(1_000_000, Math.floor(ev.native_found))) : null,
-      ev.product_id ? String(ev.product_id).slice(0, 64) : null,
-      ev.position !== undefined ? Math.max(1, Math.min(1000, Math.floor(ev.position))) : null,
-      prevQuery ?? null,
-    );
+    const foundVal = ev.found !== undefined ? Math.max(0, Math.min(1_000_000, Math.floor(ev.found))) : null;
+    const nativeFoundVal = ev.native_found !== undefined ? Math.max(0, Math.min(1_000_000, Math.floor(ev.native_found))) : null;
+    const clickedVal = ev.product_id ? String(ev.product_id).slice(0, 64) : null;
+    const posVal = ev.position !== undefined ? Math.max(1, Math.min(1000, Math.floor(ev.position))) : null;
 
-    if (emitReformulation && prevQuery) {
-      ins.run(tenantId, day, nowSec, 'reformulation', qNorm, null, null, null, null, prevQuery);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.stmtDaily.run(tenantId, day, dSearch, dZero, dClick, dReform);
+      if (!sensitive) {
+        this.stmtEvent.run(tenantId, day, nowSec, storedType, qNorm, foundVal, nativeFoundVal, clickedVal, posVal, prevQuery ?? null);
+        if (emitReformulation && prevQuery) {
+          this.stmtEvent.run(tenantId, day, nowSec, 'reformulation', qNorm, null, null, null, null, prevQuery);
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
     return true;
   }

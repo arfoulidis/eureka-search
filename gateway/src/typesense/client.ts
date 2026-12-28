@@ -124,17 +124,22 @@ export class Typesense {
       if (!(e instanceof TypesenseError && e.status === 404)) throw e;
     }
   }
-  /** Batch delete by id (one request). Missing ids are ignored by Typesense. Returns deleted count. */
+  /** Batch delete by id in URL-safe chunks. Missing ids are ignored by Typesense. Returns deleted count. */
   async deleteDocs(collection: string, ids: string[]): Promise<number> {
     if (!ids.length) return 0;
-    const filter = `id:[${ids.map((i) => '`' + i.replace(/`/g, '') + '`').join(',')}]`;
-    const r = (await this.json(
-      'DELETE',
-      `/collections/${encodeURIComponent(collection)}/documents?filter_by=${encodeURIComponent(filter)}&batch_size=500`,
-      undefined,
-      this.bulkTimeout,
-    )) as { num_deleted: number };
-    return r.num_deleted;
+    let deleted = 0;
+    for (let i = 0; i < ids.length; i += 150) {
+      const chunk = ids.slice(i, i + 150);
+      const filter = `id:[${chunk.map((id) => '`' + id.replace(/`/g, '') + '`').join(',')}]`;
+      const r = (await this.json(
+        'DELETE',
+        `/collections/${encodeURIComponent(collection)}/documents?filter_by=${encodeURIComponent(filter)}&batch_size=500`,
+        undefined,
+        this.bulkTimeout,
+      )) as { num_deleted: number };
+      deleted += r.num_deleted;
+    }
+    return deleted;
   }
   /** All document ids in a collection (JSONL export, id field only). */
   async exportIds(collection: string): Promise<string[]> {

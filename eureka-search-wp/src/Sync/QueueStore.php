@@ -34,12 +34,6 @@ final class QueueStore
 ) $charset;");
     }
 
-    public function uninstall(): void
-    {
-        global $wpdb;
-        $wpdb->query("DROP TABLE IF EXISTS {$this->table}");
-    }
-
     public static function now(): int
     {
         return (int) (microtime(true) * 1_000_000);

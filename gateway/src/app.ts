@@ -281,7 +281,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         id: i.lang ? `${i.type}:${i.id}:${i.lang}` : `${i.type}:${i.id}`,
         type: i.type,
         ...(i.lang && { lang: i.lang }),
-        name_folded: a.folded, name_stemmed: a.stemmed, name_greeklish: a.greeklish,
+        name_folded: a.folded, name_greeklish: a.greeklish,
         display_name: i.name, url: i.url, product_count: i.product_count, ...(i.image_url && { image_url: i.image_url }),
       };
     });
