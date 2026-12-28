@@ -207,6 +207,7 @@ button.es-sug.is-active {
   display: grid;
   grid-template-rows: auto 1fr;
   gap: 8px;
+  min-inline-size: 0;
   padding: 10px;
   border: 1px solid var(--es-border);
   border-radius: var(--es-radius);
@@ -459,6 +460,9 @@ dialog.es-modal[open] {
 
 /* Results page */
 .eureka-results-shell {
+  grid-column: 1 / -1;
+  inline-size: 100%;
+  min-inline-size: 0;
   max-inline-size: 1280px;
   margin-inline: auto;
   padding: 20px 16px;
@@ -584,9 +588,12 @@ button.es-chip-clear { background: transparent; background-color: transparent; c
 
 .es-results-layout {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 240px minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+}
+.es-results-main {
+  min-inline-size: 0;
 }
 .es-facets { display: flex; flex-direction: column; gap: 16px; }
 .es-facet-group { border: 0; border-bottom: 1px solid var(--es-border); margin: 0; padding: 0 0 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -617,7 +624,7 @@ button.es-chip-clear { background: transparent; background-color: transparent; c
 
 .es-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
   gap: 16px;
 }
 .es-pagination { display: flex; justify-content: center; gap: 6px; margin-block-start: 24px; }
@@ -642,7 +649,7 @@ dialog.es-drawer[open] {
 
 @media (max-width: 767px) {
   .es-ov-cols { grid-template-columns: 1fr; }
-  .es-results-layout { grid-template-columns: 1fr; }
+  .es-results-layout { grid-template-columns: minmax(0, 1fr); }
   .es-facets { display: none; }
   .es-results-form { max-inline-size: none; flex-basis: 100%; }
   .es-toolbar-meta { inline-size: 100%; justify-content: space-between; flex-wrap: wrap; }
