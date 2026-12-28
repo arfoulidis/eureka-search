@@ -16,7 +16,9 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
   let modalVoiceCtrl: ReturnType<typeof createVoiceController> | null = null;
   let activeTriggerInput: HTMLInputElement | null = null;
   let suppressMobileFocusUntil = 0;
-  let modalHistoryPushed = false;
+  let modalSeq = 0;
+  let modalHistorySeq = 0;
+  let modalGatewayFailed = false;
 
   // Delay overlay search telemetry until user pauses typing, clicks, or submits (avoids prefix spam).
   let trackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -278,7 +280,10 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     );
     const body = el('div', { class: 'es-modal-body' });
 
-    const dlg = el('dialog', { class: 'es-modal', closedby: 'any', 'aria-labelledby': titleId }, header, body);
+    const dlg = el('dialog', { class: 'es-modal', closedby: 'closerequest', 'aria-labelledby': titleId }, header, body);
+    dlg.addEventListener('cancel', () => {
+      suppressMobileFocusUntil = Date.now() + 400;
+    });
     dlg.addEventListener('close', () => {
       suppressMobileFocusUntil = Date.now() + 400;
       modalVoiceCtrl?.stop();
@@ -286,16 +291,15 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
         activeTriggerInput.value = input.value;
         activeTriggerInput.blur();
       }
-      if (modalHistoryPushed) {
-        modalHistoryPushed = false;
-        if (window.history.state?.esModal) {
-          window.history.back();
-        }
+      const seq = modalHistorySeq;
+      modalHistorySeq = 0;
+      if (seq !== 0 && window.history.state?.esModal === seq) {
+        window.history.back();
       }
     });
     window.addEventListener('popstate', () => {
-      if (dlg.open) {
-        modalHistoryPushed = false;
+      if (dlg.open && modalHistorySeq !== 0 && window.history.state?.esModal !== modalHistorySeq) {
+        modalHistorySeq = 0;
         suppressMobileFocusUntil = Date.now() + 400;
         dlg.close();
       }
@@ -305,6 +309,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       const trimmed = q.trim();
       try {
         const res = await client.search('overlay', { q: trimmed, perPage: trimmed ? 6 : 0, taxonomies: true, fallback: Boolean(trimmed) });
+        modalGatewayFailed = false;
         scheduleSearchTrack(trimmed ? (res.q || trimmed) : '', res.found);
         renderPanelContent(body, trimmed, res, (picked) => {
           input.value = picked;
@@ -312,9 +317,7 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
         }, () => {});
       } catch (err) {
         if ((err as Error)?.name === 'AbortError' || err === 'superseded') return;
-        const hidden = el('input', { type: 'hidden', name: 'eureka_fallback', value: '1' });
-        form.appendChild(hidden);
-        dlg.close();
+        modalGatewayFailed = true;
       }
     }, 90);
 
@@ -323,6 +326,9 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
       flushSearchTrack();
       if (input.value.trim()) saveRecentSearch(input.value.trim());
       if (activeTriggerInput) activeTriggerInput.value = input.value;
+      if (modalGatewayFailed && !form.querySelector('input[name="eureka_fallback"]')) {
+        form.appendChild(el('input', { type: 'hidden', name: 'eureka_fallback', value: '1' }));
+      }
     });
 
     document.body.appendChild(dlg);
@@ -336,12 +342,15 @@ export function initOverlay(cfg: EurekaConfig, client: SearchClient): void {
     activeTriggerInput = trigger;
     const dlg = ensureModal();
     if (!dlg.open) {
+      // Blur trigger before showModal() so closing the dialog never restores focus back onto it.
+      trigger.blur();
       dlg.showModal();
       try {
-        window.history.pushState({ ...(window.history.state || {}), esModal: 1 }, '');
-        modalHistoryPushed = true;
+        const seq = ++modalSeq;
+        window.history.pushState({ ...(window.history.state || {}), esModal: seq }, '');
+        modalHistorySeq = seq;
       } catch {
-        modalHistoryPushed = false;
+        modalHistorySeq = 0;
       }
     }
     if (modalInput) {

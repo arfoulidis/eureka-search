@@ -288,6 +288,7 @@ describe('Overlay', () => {
     const dlg = document.querySelector<HTMLDialogElement>('dialog.es-modal');
     expect(dlg).not.toBeNull();
     expect(dlg?.hasAttribute('open')).toBe(true);
+    expect(dlg?.getAttribute('closedby')).toBe('closerequest');
     expect(dlg?.hasAttribute('role')).toBe(false);
     expect(dlg?.hasAttribute('aria-modal')).toBe(false);
 
