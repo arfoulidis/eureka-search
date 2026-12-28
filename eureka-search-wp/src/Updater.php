@@ -14,6 +14,9 @@ namespace EurekaSearch;
 final class Updater
 {
     private const CACHE_KEY = 'eureka_search_update_manifest';
+    /** @var array<string, mixed>|null */
+    private ?array $memo = null;
+    private bool $fetched = false;
 
     public function register(): void
     {
@@ -25,6 +28,14 @@ final class Updater
         add_filter('upgrader_source_selection', [$this, 'normalizeFolder'], 10, 4);
         add_action('delete_site_transient_update_plugins', [self::class, 'clearCache']);
         add_action('upgrader_process_complete', [self::class, 'clearCache']);
+        add_action('load-update-core.php', [self::class, 'maybeClearOnForceCheck']);
+    }
+
+    public static function maybeClearOnForceCheck(): void
+    {
+        if (!empty($_GET['force-check'])) {
+            self::clearCache();
+        }
     }
 
     public static function clearCache(): void
@@ -52,7 +63,8 @@ final class Updater
         if (!is_object($transient) || empty($transient->checked)) {
             return $transient;
         }
-        $manifest = $this->fetchManifest();
+        $force = !empty($_GET['force-check']) || (defined('WP_CLI') && WP_CLI);
+        $manifest = $this->fetchManifest($force);
         if (!$manifest || empty($manifest['version']) || empty($manifest['package'])) {
             return $transient;
         }
@@ -86,7 +98,8 @@ final class Updater
         if (($args->slug ?? '') !== $slug) {
             return $res;
         }
-        $manifest = $this->fetchManifest();
+        $force = !empty($_GET['force-check']) || (defined('WP_CLI') && WP_CLI);
+        $manifest = $this->fetchManifest($force);
         if (!$manifest || empty($manifest['version'])) {
             return $res;
         }
@@ -120,25 +133,37 @@ final class Updater
     }
 
     /** @return array<string, mixed>|null */
-    private function fetchManifest(): ?array
+    private function fetchManifest(bool $force = false): ?array
     {
-        $cached = get_transient(self::CACHE_KEY);
-        if (is_array($cached)) {
-            return $cached;
+        if ($this->fetched) {
+            return $this->memo;
+        }
+        if (!$force) {
+            $cached = get_transient(self::CACHE_KEY);
+            if (is_array($cached)) {
+                $this->fetched = true;
+                $this->memo = $cached;
+                return $cached;
+            }
         }
         $url = self::manifestUrl();
         if ($url === '' || !str_starts_with($url, 'https://')) {
+            $this->fetched = true;
             return null;
         }
         $res = wp_remote_get($url, ['timeout' => 5, 'headers' => ['Accept' => 'application/json']]);
         if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
+            $this->fetched = true;
             return null;
         }
         $data = json_decode((string) wp_remote_retrieve_body($res), true);
         if (!is_array($data)) {
+            $this->fetched = true;
             return null;
         }
-        set_transient(self::CACHE_KEY, $data, 12 * HOUR_IN_SECONDS);
+        set_transient(self::CACHE_KEY, $data, HOUR_IN_SECONDS);
+        $this->fetched = true;
+        $this->memo = $data;
         return $data;
     }
 }
