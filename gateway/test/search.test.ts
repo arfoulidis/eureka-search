@@ -567,20 +567,32 @@ describe('facets & browse empty-focus', () => {
     for (const u of urls) expect(u.length).toBeLessThan(4000);
   });
 
-  it('adds code_infix channel for >=4-char code fragments (430862 -> 4932430862) and skips plain words/short numbers', async () => {
+  it('adds code_infix for >=4-char code fragments (430862 and milwaukee 430862 -> 4932430862) and skips plain words/short numbers', async () => {
     const chCode = buildChannels('t', analyze('430862', 'query'));
     const infixSingle = chCode.find((c) => c.name === 'code_infix');
     expect(infixSingle?.search.infix).toBe('always,always,always');
     expect(infixSingle?.search.query_by).toBe('identifiers,sku,title_folded');
     expect(infixSingle?.search.num_typos).toBe(0);
 
-    const chMulti = buildChannels('t', analyze('milwaukee 430862', 'query'));
-    const infixMulti = chMulti.find((c) => c.name === 'code_infix');
-    expect(infixMulti?.search.infix).toBe('always,off,always,always');
-    expect(infixMulti?.search.q).toBe('milwaukee 430862');
-
     expect(buildChannels('t', analyze('κατσαβίδι', 'query')).find((c) => c.name === 'code_infix')).toBeUndefined();
     expect(buildChannels('t', analyze('100', 'query')).find((c) => c.name === 'code_infix')).toBeUndefined();
+
+    // Multi-word brand + code suffix (`milwaukee 430862`) queries infix on code token and filters by brand/title
+    const fMulti = fake((s) => {
+      if (s.infix === 'always,always,always' && s.q === '430862') {
+        return {
+          found: 2,
+          hits: [
+            hit('1', { display_title: 'MILWAUKEE 4932430862 Μύτη PZ1x90', display_brand: 'MILWAUKEE' }),
+            hit('2', { display_title: 'BOSCH 2608430862 Δίσκος', display_brand: 'BOSCH' }),
+          ],
+        };
+      }
+      return res();
+    });
+    const outMulti = await new Searcher(fMulti.ts).search('t', { q: 'milwaukee 430862' });
+    expect(outMulti.response.found).toBe(1);
+    expect(outMulti.response.hits.map((h) => h.id)).toEqual(['1']);
 
     // Graceful degradation on legacy collection without infix enabled
     const f = fake((s) => {

@@ -227,9 +227,9 @@ const EXACT_TYPOS = '2,2,1,1,1,0';
 const GREEKLISH_QUERY_BY = 'title_greeklish,brand_greeklish,attributes_greeklish,categories_greeklish,tags_greeklish';
 const GREEKLISH_WEIGHTS = '65,35,20,10,10';
 
-/** True when any token looks like a >= 4-char numeric/alphanumeric code fragment (e.g. `430862`, `9h5200`). */
-function hasCodeFragment(tokens: string[]): boolean {
-  return tokens.some((t) => /\d/.test(t) && normalizeIdentifier(t).length >= 4);
+/** True when a token looks like a >= 4-char numeric/alphanumeric code fragment (e.g. `430862`, `9h5200`). */
+function isCodeFragment(token: string): boolean {
+  return /\d/.test(token) && normalizeIdentifier(token).length >= 4;
 }
 
 function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
@@ -308,18 +308,17 @@ export function buildChannels(
         ...relaxed,
       }),
     });
-    if (hasCodeFragment(src.tokens)) {
-      const single = src.tokens.length === 1;
+    if (src.tokens.length === 1 && isCodeFragment(src.tokens[0]!)) {
       ch.push({
         name: 'code_infix',
         weight: 0.55,
         search: product(tenant, {
-          q: single ? normalizeIdentifier(src.folded) : src.folded,
-          query_by: single ? 'identifiers,sku,title_folded' : 'title_folded,brand_folded,identifiers,sku',
-          query_by_weights: single ? '120,110,100' : '100,70,120,110',
-          infix: single ? 'always,always,always' : 'always,off,always,always',
+          q: normalizeIdentifier(src.folded),
+          query_by: 'identifiers,sku,title_folded',
+          query_by_weights: '120,110,100',
+          infix: 'always,always,always',
           num_typos: 0,
-          prefix: !single,
+          prefix: false,
           ...perPage,
           ...filter,
           ...facet,
@@ -604,6 +603,43 @@ export class Searcher {
           effectiveQ = joined;
           corrected_from = corrected_from ?? q;
           break;
+        }
+      }
+    }
+    if (ranked.merged.length === 0 && used.tokens.length > 1) {
+      const codeTokens = used.tokens.filter(isCodeFragment);
+      if (codeTokens.length === 1) {
+        const otherTokens = used.tokens.filter((t) => t !== codeTokens[0]);
+        const t = performance.now();
+        const req = product(tenant, {
+          q: normalizeIdentifier(codeTokens[0]!),
+          query_by: 'identifiers,sku,title_folded',
+          query_by_weights: '120,110,100',
+          infix: 'always,always,always',
+          num_typos: 0,
+          prefix: false,
+          per_page: depth,
+          ...(filterBy && { filter_by: filterBy }),
+          ...(p.facets && { facet_by: FACET_BY, max_facet_values: 50 }),
+        });
+        const { results } = await this.execMultiSearch([req]);
+        const r = results[0];
+        if (r && !r.error) {
+          this.record(ex, 'code_infix:multi', 0.55, req, r);
+          const matchedHits = (r.hits ?? []).filter((h) => {
+            if (this.isHidden(h.document, hiddenSet)) return false;
+            const hay = fold(`${h.document.display_title ?? ''} ${h.document.display_brand ?? ''}`);
+            return otherTokens.every((tok) => hay.includes(tok));
+          });
+          stage('code_infix', t, { found: matchedHits.length });
+          if (matchedHits.length > 0) {
+            const merged = mergeChannels(
+              [{ weight: 0.55, hits: matchedHits }],
+              p.sort ? SORT_CMP[p.sort] : undefined,
+            );
+            ranked = { merged, maxFound: merged.length, taxo, facets: p.facets ? formatFacets(r.facet_counts) : facets };
+            facets = ranked.facets;
+          }
         }
       }
     }
