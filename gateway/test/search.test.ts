@@ -602,4 +602,17 @@ describe('facets & browse empty-focus', () => {
     const out = await new Searcher(f.ts).search('t', { q: '430862' });
     expect(out.response.found).toBe(1);
   });
+
+  it('non-barcode numeric code (12043) merges SKU hit and title model hit without short-circuiting', async () => {
+    const f = fake((s) => {
+      if (s.query_by === 'identifiers,sku') return { found: 1, hits: [hit('sku_hit', { sku: '12043', display_title: 'TACTIX 410953' })] };
+      if (String(s.query_by).startsWith('title_folded')) return { found: 1, hits: [hit('title_hit', { sku: '99999', display_title: 'PROF 12043 Lighter' })] };
+      return res();
+    });
+    const out = await new Searcher(f.ts).search('t', { q: '12043' });
+    expect(out.response.hits.map((h) => h.id)).toEqual(['sku_hit', 'title_hit']);
+    // Exact channel for code queries must disable typos (no 12044/12049 noise)
+    const exactReq = f.calls[0]!.find((s) => String(s.query_by).startsWith('title_folded'));
+    expect(exactReq?.num_typos).toBe(0);
+  });
 });

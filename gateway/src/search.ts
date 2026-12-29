@@ -262,9 +262,20 @@ export function buildChannels(
   const core = negating ? analyze(a.coreTokens.join(' '), 'query') : a;
   const hasCore = core.tokens.length > 0;
   const src = core;
+  const isCode = !negating && looksLikeIdentifier(src.original);
   const ch: ChannelDef[] = [];
 
   if (src.folded && hasCore) {
+    if (isCode) {
+      ch.push({
+        name: 'identifier',
+        weight: 2.5,
+        search: {
+          ...buildIdentifierSearch(tenant, src.original, { filterBy: opts.filterBy, facets: opts.facets }),
+          ...perPage,
+        },
+      });
+    }
     ch.push({
       name: 'exact',
       weight: 1,
@@ -272,7 +283,7 @@ export function buildChannels(
         q: src.folded,
         query_by: EXACT_QUERY_BY,
         query_by_weights: EXACT_WEIGHTS,
-        num_typos: EXACT_TYPOS,
+        num_typos: isCode ? 0 : EXACT_TYPOS,
         prefix: true,
         ...perPage,
         ...filter,
@@ -290,24 +301,26 @@ export function buildChannels(
       ch.push({
         name: 'compounds',
         weight: 0.8,
-        search: product(tenant, { q: src.compounds, query_by: 'title_compounds', num_typos: 1, prefix: false, ...perPage, ...filter }),
+        search: product(tenant, { q: src.compounds, query_by: 'title_compounds', num_typos: isCode ? 0 : 1, prefix: false, ...perPage, ...filter }),
       });
-    ch.push({
-      name: 'greeklish',
-      weight: 0.45,
-      search: product(tenant, {
-        q: src.greeklish,
-        query_by: GREEKLISH_QUERY_BY,
-        query_by_weights: GREEKLISH_WEIGHTS,
-        min_len_1typo: 6,
-        num_typos: 1,
-        prefix: true,
-        ...perPage,
-        ...filter,
-        ...facet,
-        ...relaxed,
-      }),
-    });
+    if (!isCode) {
+      ch.push({
+        name: 'greeklish',
+        weight: 0.45,
+        search: product(tenant, {
+          q: src.greeklish,
+          query_by: GREEKLISH_QUERY_BY,
+          query_by_weights: GREEKLISH_WEIGHTS,
+          min_len_1typo: 6,
+          num_typos: 1,
+          prefix: true,
+          ...perPage,
+          ...filter,
+          ...facet,
+          ...relaxed,
+        }),
+      });
+    }
     if (src.tokens.length === 1 && isCodeFragment(src.tokens[0]!)) {
       ch.push({
         name: 'code_infix',
@@ -534,8 +547,8 @@ export class Searcher {
       return finish({ found: 0, hits: [], redirect });
     }
 
-    // 2. identifier fast path
-    if (isBarcode(q) || looksLikeIdentifier(q)) {
+    // 2. barcode fast path (8-14 digit EAN/GTIN is globally unique; shorter SKUs merge with title/model matches)
+    if (isBarcode(q)) {
       const t = performance.now();
       const req = buildIdentifierSearch(tenant, q, { filterBy, facets: p.facets });
       const { results } = await this.execMultiSearch([req]);
