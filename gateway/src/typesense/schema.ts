@@ -11,10 +11,10 @@ export function productSchema(name: string) {
     fields: [
       { name: 'product_id', type: 'string', optional: true },
       { name: 'lang', type: 'string', facet: true, optional: true },
-      { name: 'sku', type: 'string', infix: false },
-      { name: 'identifiers', type: 'string[]' },
+      { name: 'sku', type: 'string', infix: true },
+      { name: 'identifiers', type: 'string[]', infix: true },
 
-      { name: 'title_folded', type: 'string' },
+      { name: 'title_folded', type: 'string', infix: true },
       { name: 'title_stemmed', type: 'string' },
       { name: 'title_greeklish', type: 'string' },
       { name: 'title_compounds', type: 'string' },

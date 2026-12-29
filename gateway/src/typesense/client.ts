@@ -77,6 +77,16 @@ export class Typesense {
   createCollection(schema: object) {
     return this.json('POST', '/collections', schema);
   }
+  getCollection(name: string) {
+    return this.json('GET', `/collections/${encodeURIComponent(name)}`) as Promise<{
+      name: string;
+      num_documents: number;
+      fields: Array<{ name: string; type: string; infix?: boolean; optional?: boolean; facet?: boolean; sort?: boolean }>;
+    }>;
+  }
+  updateCollection(name: string, patch: object) {
+    return this.json('PATCH', `/collections/${encodeURIComponent(name)}`, patch, this.bulkTimeout);
+  }
   dropCollection(name: string) {
     return this.json('DELETE', `/collections/${encodeURIComponent(name)}`);
   }

@@ -1,13 +1,44 @@
 import type { Typesense } from './client.js';
 import { productSchema, productsAlias, taxonomySchema, taxonomiesAlias, versionedName } from './schema.js';
 
-/** Create tenant collections + aliases when missing. Idempotent. */
+const INFIX_PRODUCT_FIELDS: Array<{ name: string; type: string }> = [
+  { name: 'sku', type: 'string' },
+  { name: 'identifiers', type: 'string[]' },
+  { name: 'title_folded', type: 'string' },
+];
+
+/** Enable infix indexing in-place on existing product collections that predate infix support. */
+export async function ensureProductInfix(ts: Typesense, collection: string): Promise<boolean> {
+  const col = await ts.getCollection(collection);
+  const patchFields: Array<Record<string, unknown>> = [];
+  for (const spec of INFIX_PRODUCT_FIELDS) {
+    const cur = col.fields.find((f) => f.name === spec.name);
+    if (cur && !cur.infix) {
+      patchFields.push({ name: spec.name, drop: true });
+      patchFields.push({
+        name: spec.name,
+        type: cur.type || spec.type,
+        infix: true,
+        ...(cur.optional && { optional: true }),
+      });
+    }
+  }
+  if (!patchFields.length) return false;
+  await ts.updateCollection(collection, { fields: patchFields });
+  return true;
+}
+
+/** Create tenant collections + aliases when missing; upgrade existing product collections for infix search. Idempotent. */
 export async function ensureTenant(ts: Typesense, tenant: string): Promise<void> {
   for (const [alias, schema] of [
     [productsAlias(tenant), productSchema],
     [taxonomiesAlias(tenant), taxonomySchema],
   ] as const) {
-    if (await ts.aliasTarget(alias)) continue;
+    const existing = await ts.aliasTarget(alias);
+    if (existing) {
+      if (alias === productsAlias(tenant)) await ensureProductInfix(ts, existing);
+      continue;
+    }
     const name = versionedName(alias);
     await ts.createCollection(schema(name));
     await ts.setAlias(alias, name);

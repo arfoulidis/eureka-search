@@ -566,4 +566,28 @@ describe('facets & browse empty-focus', () => {
     expect(deleted).toBe(300);
     for (const u of urls) expect(u.length).toBeLessThan(4000);
   });
+
+  it('adds code_infix channel for >=4-char code fragments (430862 -> 4932430862) and skips plain words/short numbers', async () => {
+    const chCode = buildChannels('t', analyze('430862', 'query'));
+    const infixSingle = chCode.find((c) => c.name === 'code_infix');
+    expect(infixSingle?.search.infix).toBe('always,always,always');
+    expect(infixSingle?.search.query_by).toBe('identifiers,sku,title_folded');
+    expect(infixSingle?.search.num_typos).toBe(0);
+
+    const chMulti = buildChannels('t', analyze('milwaukee 430862', 'query'));
+    const infixMulti = chMulti.find((c) => c.name === 'code_infix');
+    expect(infixMulti?.search.infix).toBe('always,off,always,always');
+    expect(infixMulti?.search.q).toBe('milwaukee 430862');
+
+    expect(buildChannels('t', analyze('κατσαβίδι', 'query')).find((c) => c.name === 'code_infix')).toBeUndefined();
+    expect(buildChannels('t', analyze('100', 'query')).find((c) => c.name === 'code_infix')).toBeUndefined();
+
+    // Graceful degradation on legacy collection without infix enabled
+    const f = fake((s) => {
+      if (s.infix) return { found: 0, hits: [], error: 'Could not find `title_folded` in the infix index.' };
+      return res('p1');
+    });
+    const out = await new Searcher(f.ts).search('t', { q: '430862' });
+    expect(out.response.found).toBe(1);
+  });
 });

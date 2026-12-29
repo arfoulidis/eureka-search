@@ -227,6 +227,11 @@ const EXACT_TYPOS = '2,2,1,1,1,0';
 const GREEKLISH_QUERY_BY = 'title_greeklish,brand_greeklish,attributes_greeklish,categories_greeklish,tags_greeklish';
 const GREEKLISH_WEIGHTS = '65,35,20,10,10';
 
+/** True when any token looks like a >= 4-char numeric/alphanumeric code fragment (e.g. `430862`, `9h5200`). */
+function hasCodeFragment(tokens: string[]): boolean {
+  return tokens.some((t) => /\d/.test(t) && normalizeIdentifier(t).length >= 4);
+}
+
 function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
   if (!raw?.length) return [];
   const out: FacetGroup[] = [];
@@ -303,6 +308,25 @@ export function buildChannels(
         ...relaxed,
       }),
     });
+    if (hasCodeFragment(src.tokens)) {
+      const single = src.tokens.length === 1;
+      ch.push({
+        name: 'code_infix',
+        weight: 0.55,
+        search: product(tenant, {
+          q: single ? normalizeIdentifier(src.folded) : src.folded,
+          query_by: single ? 'identifiers,sku,title_folded' : 'title_folded,brand_folded,identifiers,sku',
+          query_by_weights: single ? '120,110,100' : '100,70,120,110',
+          infix: single ? 'always,always,always' : 'always,off,always,always',
+          num_typos: 0,
+          prefix: !single,
+          ...perPage,
+          ...filter,
+          ...facet,
+          ...relaxed,
+        }),
+      });
+    }
   }
   if (negating)
     ch.push({
@@ -682,11 +706,16 @@ export class Searcher {
       const missingTagsField = out.results.some((r) => typeof r?.error === 'string' && (r.error.includes('tags_folded') || r.error.includes('tags_greeklish')));
       const missingLangField = out.results.some((r) => typeof r?.error === 'string' && r.error.includes('lang'));
       const missingRatingField = out.results.some((r) => typeof r?.error === 'string' && (r.error.includes('rating') || r.error.includes('review_count')));
-      if (!missingAttrFacet && !missingTagsField && !missingLangField && !missingRatingField) return out;
+      const missingInfix = out.results.some((r) => typeof r?.error === 'string' && r.error.toLowerCase().includes('infix'));
+      if (!missingAttrFacet && !missingTagsField && !missingLangField && !missingRatingField && !missingInfix) return out;
 
       let changed = false;
       cur = cur.map((s) => {
         const next = { ...s };
+        if (missingInfix && next.infix) {
+          delete next.infix;
+          changed = true;
+        }
         if (missingAttrFacet && next.facet_by === FACET_BY) {
           next.facet_by = FACET_BY_BASE;
           changed = true;
