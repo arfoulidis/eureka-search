@@ -701,4 +701,22 @@ describe('Telemetry & Shadow mode', () => {
     expect(document.querySelector('.es-zero-recovery')?.textContent).toContain('Popular Cream');
     window.localStorage?.clear?.();
   });
+
+  it('auto-shows and highlights SKU on search cards when query matches hit.sku even if showSku is off', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonRes({
+        q: '12043',
+        found: 1,
+        page: 1,
+        took_ms: 1,
+        hits: [{ id: '1', sku: '12043', display_title: 'TACTIX 410953', url: '/p/1', price: 11.9, on_sale: false, in_stock: true }],
+        facets: [],
+      }),
+    );
+    window.history.replaceState(null, '', '/?s=12043');
+    document.body.innerHTML = '<div id="eureka-search-results" data-query="12043"></div>';
+    initResults(makeConfig({ isResultsPage: true, showSku: false }), new SearchClient('https://search.example.gr', 'pub_test', 1500));
+    await vi.waitFor(() => expect(document.querySelector('.es-card-sku')).not.toBeNull());
+    expect(document.querySelector('.es-card-sku mark')?.textContent).toBe('12043');
+  });
 });

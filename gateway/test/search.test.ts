@@ -570,8 +570,8 @@ describe('facets & browse empty-focus', () => {
   it('adds code_infix for >=4-char code fragments (430862 and milwaukee 430862 -> 4932430862) and skips plain words/short numbers', async () => {
     const chCode = buildChannels('t', analyze('430862', 'query'));
     const infixSingle = chCode.find((c) => c.name === 'code_infix');
-    expect(infixSingle?.search.infix).toBe('always,always,always');
-    expect(infixSingle?.search.query_by).toBe('identifiers,sku,title_folded');
+    expect(infixSingle?.search.infix).toBe('always,always');
+    expect(infixSingle?.search.query_by).toBe('sku,title_folded');
     expect(infixSingle?.search.num_typos).toBe(0);
 
     expect(buildChannels('t', analyze('κατσαβίδι', 'query')).find((c) => c.name === 'code_infix')).toBeUndefined();
@@ -579,7 +579,7 @@ describe('facets & browse empty-focus', () => {
 
     // Multi-word brand + code suffix (`milwaukee 430862`) queries infix on code token and filters by brand/title
     const fMulti = fake((s) => {
-      if (s.infix === 'always,always,always' && s.q === '430862') {
+      if (s.infix === 'always,always' && s.q === '430862') {
         return {
           found: 2,
           hits: [

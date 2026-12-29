@@ -327,9 +327,9 @@ export function buildChannels(
         weight: 0.55,
         search: product(tenant, {
           q: normalizeIdentifier(src.folded),
-          query_by: 'identifiers,sku,title_folded',
-          query_by_weights: '120,110,100',
-          infix: 'always,always,always',
+          query_by: 'sku,title_folded',
+          query_by_weights: '110,100',
+          infix: 'always,always',
           num_typos: 0,
           prefix: false,
           ...perPage,
@@ -626,9 +626,9 @@ export class Searcher {
         const t = performance.now();
         const req = product(tenant, {
           q: normalizeIdentifier(codeTokens[0]!),
-          query_by: 'identifiers,sku,title_folded',
-          query_by_weights: '120,110,100',
-          infix: 'always,always,always',
+          query_by: 'sku,title_folded',
+          query_by_weights: '110,100',
+          infix: 'always,always',
           num_typos: 0,
           prefix: false,
           per_page: depth,

@@ -1,5 +1,5 @@
 import { wcAddToCart } from './client';
-import { formatPrice, highlightTitle } from './highlight';
+import { foldGreek, formatPrice, highlightTitle } from './highlight';
 import type { EurekaConfig, SearchHit, SearchResponse } from './types';
 
 export type Child = Node | string | null | undefined | false;
@@ -81,7 +81,11 @@ export function renderProductCard(hit: SearchHit, query: string, cfg: EurekaConf
       ? el('span', { class: 'es-rating', 'aria-label': `${hit.rating}/5 (${hit.review_count})` }, `★ ${hit.rating.toFixed(1)} (${hit.review_count})`)
       : null;
 
-  const skuEl = cfg.showSku && hit.sku ? el('span', { class: 'es-card-sku' }, `SKU: ${hit.sku}`) : null;
+  const qNorm = foldGreek(query.trim());
+  const skuMatched = Boolean(hit.sku && qNorm.length >= 3 && foldGreek(hit.sku).includes(qNorm));
+  const skuEl = (cfg.showSku || skuMatched) && hit.sku
+    ? el('span', { class: 'es-card-sku' }, 'SKU: ', highlightTitle(hit.sku, query))
+    : null;
 
   const priceRow = el(
     'div',
