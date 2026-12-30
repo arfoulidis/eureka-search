@@ -53,7 +53,7 @@ describe('channels', () => {
   });
   it('plain query has no negation channel; exact never uses Greek stems', () => {
     const ch = buildChannels('t', analyze('αντηλιακά', 'query'));
-    expect(ch.map((c) => c.name)).toEqual(['exact', 'stemmed', 'greeklish']);
+    expect(ch.map((c) => c.name)).toEqual(['exact', 'stemmed', 'greeklish', 'word_infix']);
     expect(ch[1]!.search.q).toBe('αντηλιακ');
   });
   it('compound channel (query) uses pieces, not joined forms', () => {
@@ -614,5 +614,49 @@ describe('facets & browse empty-focus', () => {
     // Exact channel for code queries must disable typos (no 12044/12049 noise)
     const exactReq = f.calls[0]!.find((s) => String(s.query_by).startsWith('title_folded'));
     expect(exactReq?.num_typos).toBe(0);
+  });
+
+  it('matches Greek compound words via word_infix (μαστος -> σωληνομαστος, μαστος 1/2) while ranking exact matches first', async () => {
+    const chWord = buildChannels('t', analyze('μαστος', 'query'));
+    const wi = chWord.find((c) => c.name === 'word_infix');
+    expect(wi?.search.infix).toBe('always');
+    expect(wi?.search.query_by).toBe('title_folded');
+    expect(wi?.search.num_typos).toBe(0);
+    expect(wi?.search.prefix).toBe(false);
+    // Short 3-letter words skip word_infix to avoid substring noise
+    expect(buildChannels('t', analyze('σετ', 'query')).find((c) => c.name === 'word_infix')).toBeUndefined();
+
+    // Exact match ranks ahead of compound word match
+    const fSingle = fake((s) => {
+      if (s.infix === 'always') {
+        return {
+          found: 2,
+          hits: [
+            hit('compound', { display_title: 'INOX 304 Σωληνομαστός 1/2"' }),
+            hit('exact', { display_title: 'Μαστός 1/2"' }),
+          ],
+        };
+      }
+      return { found: 1, hits: [hit('exact', { display_title: 'Μαστός 1/2"' })] };
+    });
+    const outSingle = await new Searcher(fSingle.ts).search('t', { q: 'μαστος' });
+    expect(outSingle.response.hits.map((h) => h.id)).toEqual(['exact', 'compound']);
+
+    // Multi-word compound query (`μαστος 1/2`) matches only matching dimension, not `1" - 15cm`
+    const fMulti = fake((s) => {
+      if (s.infix === 'always' && s.q === 'μαστοσ') {
+        return {
+          found: 2,
+          hits: [
+            hit('half', { display_title: 'INOX 304 Σωληνομαστός 1/2" -10cm' }),
+            hit('one', { display_title: 'INOX 304 Σωληνομαστός 1" - 15cm' }),
+          ],
+        };
+      }
+      return res();
+    });
+    const outMulti = await new Searcher(fMulti.ts).search('t', { q: 'μαστος 1/2' });
+    expect(outMulti.response.found).toBe(1);
+    expect(outMulti.response.hits.map((h) => h.id)).toEqual(['half']);
   });
 });

@@ -232,6 +232,11 @@ function isCodeFragment(token: string): boolean {
   return /\d/.test(token) && normalizeIdentifier(token).length >= 4;
 }
 
+/** True when a token is a >= 4-char alphabetic word eligible for compound-word infix matching (e.g. `μαστος` -> `σωληνομαστος`). */
+function isCompoundWordToken(token: string): boolean {
+  return /^\p{L}{4,}$/u.test(token);
+}
+
 function formatFacets(raw: SearchResult['facet_counts']): FacetGroup[] {
   if (!raw?.length) return [];
   const out: FacetGroup[] = [];
@@ -330,6 +335,22 @@ export function buildChannels(
           query_by: 'sku,title_folded',
           query_by_weights: '110,100',
           infix: 'always,always',
+          num_typos: 0,
+          prefix: false,
+          ...perPage,
+          ...filter,
+          ...facet,
+          ...relaxed,
+        }),
+      });
+    } else if (src.tokens.length === 1 && !isCode && isCompoundWordToken(src.tokens[0]!)) {
+      ch.push({
+        name: 'word_infix',
+        weight: 0.25,
+        search: product(tenant, {
+          q: src.folded,
+          query_by: 'title_folded',
+          infix: 'always',
           num_typos: 0,
           prefix: false,
           ...perPage,
@@ -653,6 +674,51 @@ export class Searcher {
             ranked = { merged, maxFound: merged.length, taxo, facets: p.facets ? formatFacets(r.facet_counts) : facets };
             facets = ranked.facets;
           }
+        }
+      }
+    }
+    if (ranked.merged.length === 0 && used.tokens.length > 1 && used.negatedTokens.length === 0) {
+      const wordTokens = used.tokens.filter(isCompoundWordToken);
+      if (wordTokens.length > 0 && wordTokens.length <= 3) {
+        const t = performance.now();
+        const reqs = wordTokens.map((tok) =>
+          product(tenant, {
+            q: tok,
+            query_by: 'title_folded',
+            infix: 'always',
+            num_typos: 0,
+            prefix: false,
+            per_page: depth,
+            ...(filterBy && { filter_by: filterBy }),
+            ...(p.facets && { facet_by: FACET_BY, max_facet_values: 50 }),
+          }),
+        );
+        const { results } = await this.execMultiSearch(reqs);
+        const matchedChannels: Array<{ weight: number; hits: SearchHit[] }> = [];
+        let bestFacets: FacetGroup[] | undefined;
+        let bestCount = 0;
+        results.forEach((r, idx) => {
+          if (!r || r.error) return;
+          this.record(ex, `word_infix:multi:${wordTokens[idx]}`, 0.25, reqs[idx], r);
+          const matchedHits = (r.hits ?? []).filter((h) => {
+            if (this.isHidden(h.document, hiddenSet)) return false;
+            const hay = fold(`${h.document.display_title ?? ''} ${h.document.display_brand ?? ''}`);
+            const hayTokens: string[] = hay.match(/\p{L}+|\p{N}+/gu) ?? [];
+            return used.tokens.every((tok) => (tok.length >= 4 ? hay.includes(tok) : hayTokens.includes(tok)));
+          });
+          if (matchedHits.length > 0) {
+            matchedChannels.push({ weight: 0.25, hits: matchedHits });
+            if (p.facets && matchedHits.length > bestCount) {
+              bestCount = matchedHits.length;
+              bestFacets = formatFacets(r.facet_counts);
+            }
+          }
+        });
+        stage('word_infix', t, { tokens: wordTokens, matched: matchedChannels.reduce((n, c) => n + c.hits.length, 0) });
+        if (matchedChannels.length > 0) {
+          const merged = mergeChannels(matchedChannels, p.sort ? SORT_CMP[p.sort] : undefined);
+          ranked = { merged, maxFound: merged.length, taxo, facets: bestFacets ?? facets };
+          facets = ranked.facets;
         }
       }
     }
