@@ -89,6 +89,9 @@ final class Hooks
         if ($p->is_type('grouped')) {
             set_transient(self::HAS_GROUPED_TRANSIENT, 'yes', HOUR_IN_SECONDS);
         }
+        if ($keys && $this->affectsIndexability($keys)) {
+            $this->markTaxonomiesDirtyAll();
+        }
         if (!$this->extractor->isIndexable($p)) {
             // only removals need speed; unknown changes go through the queue (it deletes in batches)
             $keys && array_intersect($keys, self::GATE_KEYS) ? $this->fast($id, 'delete') : (!$keys ? $this->dirty([$id]) : null);
@@ -101,6 +104,14 @@ final class Hooks
         if (!$keys || array_diff($keys, self::IGNORE_KEYS)) {
             $this->dirtyGroupedParents($id);
         }
+    }
+
+    private function affectsIndexability(array $keys): bool
+    {
+        if (array_intersect($keys, ['status', 'catalog_visibility', 'post_password'])) {
+            return true;
+        }
+        return in_array('stock_status', $keys, true) && 'yes' === get_option('woocommerce_hide_out_of_stock_items');
     }
 
     public function onVariationSave(int $variationId): void
@@ -117,6 +128,9 @@ final class Hooks
         if (Config::syncEnabled() && get_post_type($id) === 'product') {
             $this->fast($id, 'patch');
             $this->dirtyGroupedParents($id);
+            if ('yes' === get_option('woocommerce_hide_out_of_stock_items')) {
+                $this->markTaxonomiesDirtyAll();
+            }
         }
     }
 
@@ -158,9 +172,11 @@ final class Hooks
         if ($post->post_type === 'product' && $old === 'publish') {
             $this->fast($post->ID, 'delete');
             $this->dirtyGroupedParents($post->ID);
+            $this->markTaxonomiesDirtyAll();
         } elseif ($post->post_type === 'product' && $new === 'publish') {
             $this->dirty([$post->ID]);
             $this->dirtyGroupedParents($post->ID);
+            $this->markTaxonomiesDirtyAll();
         } elseif ($post->post_type === 'product_variation' && $post->post_parent) {
             $this->dirty([(int) $post->post_parent]);
         }
@@ -175,6 +191,7 @@ final class Hooks
         if ($type === 'product') {
             $this->fast($postId, 'delete');
             $this->dirtyGroupedParents($postId);
+            $this->markTaxonomiesDirtyAll();
         } elseif ($type === 'product_variation' && ($parent = (int) wp_get_post_parent_id($postId))) {
             $this->dirty([$parent]);
         }
@@ -249,6 +266,11 @@ final class Hooks
     {
         if (Config::syncEnabled() && $this->relevantTaxonomy($taxonomy) && get_post_type($objectId) === 'product') {
             $this->dirty([$objectId]);
+            if ($taxonomy === 'product_visibility') {
+                $this->markTaxonomiesDirtyAll();
+            } else {
+                $this->markTaxonomiesDirty($taxonomy);
+            }
         }
     }
 
@@ -279,9 +301,14 @@ final class Hooks
     private function markTaxonomiesDirty(string $taxonomy): void
     {
         if ($taxonomy === 'product_cat' || $taxonomy === Config::brandTaxonomy()) {
-            update_option(State::TAX_DIRTY, 1, false);
-            $this->scheduleDrain();
+            $this->markTaxonomiesDirtyAll();
         }
+    }
+
+    private function markTaxonomiesDirtyAll(): void
+    {
+        update_option(State::TAX_DIRTY, 1, false);
+        $this->scheduleDrain();
     }
 
     // ---- queue + fast lane ----

@@ -41,6 +41,10 @@ function sanitize_key(string $key): string { return preg_replace('/[^a-z0-9_\-]/
 function sanitize_text_field(string $s): string { return trim(strip_tags($s)); }
 function esc_url_raw(string $url): string { return trim($url); }
 function taxonomy_exists(string $t): bool { return $t === 'product_brand'; }
+function is_taxonomy_hierarchical(string $t): bool { return $t === 'product_cat'; }
+function get_terms(array $args): array { return $GLOBALS['__es_terms'][$args['taxonomy'] ?? ''] ?? []; }
+function get_term_link(object $t, string $tax): string { return 'https://shop.gr/' . $tax . '/' . $t->slug . '/'; }
+function get_term_meta(int $id, string $key, bool $single = false): mixed { return ''; }
 function get_post_type(int $id): string { return 'product'; }
 function is_wp_error(mixed $v): bool { return false; }
 function wp_remote_get(string $url, array $args = []): array {
@@ -57,16 +61,32 @@ class WP_Post {
     public function __construct(int $id, string $type = 'product') { $this->ID = $id; $this->post_type = $type; }
 }
 
+class WP_Term {
+    public function __construct(
+        public int $term_id,
+        public string $name,
+        public string $slug,
+        public int $count = 0,
+        public int $parent = 0,
+    ) {}
+}
+
 class FakeWpdb {
     public string $prefix = 'wp_';
     public string $posts = 'wp_posts';
     public string $postmeta = 'wp_postmeta';
+    public string $terms = 'wp_terms';
+    public string $term_taxonomy = 'wp_term_taxonomy';
+    public string $term_relationships = 'wp_term_relationships';
     public array $queries = [];
     public array $lockResult = [];
     public array $fingerprints = [];
     public array $currentRows = [];
     public array $varRows = [];
     public array $savedFingerprints = [];
+    public array $colResults = [];
+    public array $taxPairRows = [];
+    public array $taxCountRows = [];
     public function prepare(string $sql, mixed ...$args): string {
         $i = 0;
         return (string) preg_replace_callback('/%[ds]/', static function ($m) use ($args, &$i) {
@@ -88,10 +108,20 @@ class FakeWpdb {
         }
         return null;
     }
+    public function get_col(string $sql): array {
+        $this->queries[] = $sql;
+        return $this->colResults;
+    }
     public function get_results(string $sql, string $mode = 'OBJECT'): array {
         $this->queries[] = $sql;
         if (str_contains($sql, 'FROM wp_eureka_search_fingerprints')) {
             return $this->fingerprints;
+        }
+        if (str_contains($sql, 'SELECT tt.term_id, p.ID AS post_id')) {
+            return $this->taxPairRows;
+        }
+        if (str_contains($sql, 'SELECT tt.term_id, COUNT(DISTINCT p.ID) AS cnt')) {
+            return $this->taxCountRows;
         }
         if (str_contains($sql, "post_type = 'product_variation'")) {
             return $this->varRows;
@@ -279,6 +309,65 @@ $indexer = new \EurekaSearch\Sync\Indexer(
 );
 $busyRes = $indexer->reindexStep();
 $assertEq($busyRes['status'], 'busy', 'reindexStep returns busy when advisory lock is held');
+
+// 7. TaxonomySync: counts active (indexable) products only, rolls up hierarchy without double-counting, drops empty categories
+echo "\n=== TaxonomySync ===\n";
+TRP_Translate_Press::$instance->settings = ['default-language' => 'el', 'publish-languages' => ['el']];
+$wpdb = new FakeWpdb();
+$GLOBALS['__es_options']['woocommerce_hide_out_of_stock_items'] = 'yes';
+$GLOBALS['__es_options']['default_product_cat'] = 1;
+$GLOBALS['__es_terms'] = [
+    'product_cat' => [
+        new WP_Term(1, 'Uncategorized', 'uncategorized', 99, 0),
+        new WP_Term(10, 'Περιποίηση', 'peripoihsh', 50, 0),
+        new WP_Term(11, 'Αντηλιακά', 'antiliaka', 30, 10),
+        new WP_Term(12, 'Κρέμες', 'kremes', 15, 10),
+        new WP_Term(13, 'Ανενεργή Κατηγορία', 'inactive-cat', 12, 0), // raw count 12, 0 active
+    ],
+    'product_brand' => [
+        new WP_Term(20, 'Frezyderm', 'frezyderm', 40, 0),
+        new WP_Term(21, 'GhostBrand', 'ghostbrand', 5, 0), // raw count 5, 0 active
+    ],
+];
+$wpdb->colResults = ['101', '102']; // exclude-from-search, outofstock tt_ids
+// Active product-term pairs for hierarchical product_cat:
+// Product 500 is in BOTH parent(10) and child(11) -> parent must count 500 only once
+// Product 501 is in BOTH child(11) and child(12) -> parent must count 501 only once
+// Product 502 is in child(12) only -> rolls up to parent(10)
+$wpdb->taxPairRows = [
+    ['term_id' => '10', 'post_id' => '500'],
+    ['term_id' => '11', 'post_id' => '500'],
+    ['term_id' => '11', 'post_id' => '501'],
+    ['term_id' => '12', 'post_id' => '501'],
+    ['term_id' => '12', 'post_id' => '502'],
+];
+$wpdb->taxCountRows = [
+    ['term_id' => '20', 'cnt' => '3'],
+];
+$taxSync = new \EurekaSearch\Sync\TaxonomySync(new \EurekaSearch\Sync\GatewayClient('https://app.eureka-search.top', 'ing_test'));
+$taxItems = $taxSync->items();
+$byId = [];
+foreach ($taxItems as $it) {
+    $byId[$it['type'] . ':' . $it['id']] = $it['product_count'];
+}
+$assertEq($byId, [
+    'category:10' => 3, // 500, 501, 502 (deduped across parent + children)
+    'category:11' => 2, // 500, 501
+    'category:12' => 2, // 501, 502
+    'brand:20' => 3,    // active count 3, not raw 40
+], 'uses active counts, rolls up hierarchy without double-counting, drops 0-active terms');
+$visQuery = $wpdb->queries[0] ?? '';
+$assertEq(str_contains($visQuery, "'exclude-from-search'") && str_contains($visQuery, "'outofstock'"), true, 'excludes exclude-from-search and outofstock when hide_out_of_stock_items=yes');
+$catQuery = $wpdb->queries[1] ?? '';
+$assertEq(str_contains($catQuery, "p.post_status = 'publish'") && str_contains($catQuery, "p.post_password = ''") && str_contains($catQuery, 'tr_ex.term_taxonomy_id IN (101,102)'), true, 'SQL filters publish, passwordless, and visibility NOT EXISTS');
+
+// Hooks marks TAX_DIRTY on status transition and visibility/category changes
+delete_option(\EurekaSearch\State::TAX_DIRTY);
+$hooks->onTransition('draft', 'publish', new WP_Post(77, 'product'));
+$assertEq((bool) get_option(\EurekaSearch\State::TAX_DIRTY), true, 'publish->draft transition marks TAX_DIRTY');
+delete_option(\EurekaSearch\State::TAX_DIRTY);
+$hooks->onSetObjectTerms(88, ['exclude-from-search'], [], 'product_visibility');
+$assertEq((bool) get_option(\EurekaSearch\State::TAX_DIRTY), true, 'product_visibility edit marks TAX_DIRTY');
 
 echo "\nSummary: {$passed} passed, {$failed} failed\n";
 exit($failed > 0 ? 1 : 0);

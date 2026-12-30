@@ -13,6 +13,7 @@ use EurekaSearch\Sync\Hooks;
 use EurekaSearch\Sync\Indexer;
 use EurekaSearch\Sync\ProductExtractor;
 use EurekaSearch\Sync\QueueStore;
+use EurekaSearch\Sync\TaxonomySync;
 
 require __DIR__ . '/helpers.php';
 
@@ -58,6 +59,40 @@ T::eq($ex->isIndexable(wc_get_product($f['search_only'])), true, 'search-only vi
 $ids = Indexer::make()->indexableIds();
 T::ok(in_array($f['simple'], $ids, true) && in_array($f['search_only'], $ids, true), 'indexableIds includes visible');
 T::ok(!array_intersect([$f['hidden'], $f['catalog_only'], $f['draft']], $ids), 'indexableIds excludes hidden/catalog/draft');
+
+// ------------------------------------------------------------------
+T::section('TaxonomySync (active counts)');
+wp_set_object_terms($f['hidden'], [$f['cat_child']], 'product_cat');
+wp_set_object_terms($f['catalog_only'], [$f['cat_child']], 'product_cat');
+wp_set_object_terms($f['draft'], [$f['cat_child']], 'product_cat');
+$taxSync = new TaxonomySync(GatewayClient::fromConfig());
+$taxById = [];
+foreach ($taxSync->items() as $ti) {
+    $taxById[$ti['type'] . ':' . $ti['id']] = $ti['product_count'];
+}
+T::eq($taxById['category:' . $f['cat_child']] ?? null, 1, 'child category counts only active product (ignores hidden/catalog/draft)');
+T::eq($taxById['category:' . $f['cat_parent']] ?? null, 1, 'parent category rolls up active child count');
+$prevHideOos = get_option('woocommerce_hide_out_of_stock_items', 'no');
+update_option('woocommerce_hide_out_of_stock_items', 'yes');
+$pOos = wc_get_product($f['simple']);
+$pOos->set_stock_quantity(0);
+$pOos->save();
+$taxOos = [];
+foreach ($taxSync->items() as $ti) {
+    $taxOos[$ti['type'] . ':' . $ti['id']] = $ti['product_count'];
+}
+T::eq(isset($taxOos['category:' . $f['cat_child']]), false, 'category dropped when only product is out-of-stock and hide_out_of_stock_items=yes');
+$pOos->set_stock_quantity(41);
+$pOos->save();
+update_option('woocommerce_hide_out_of_stock_items', $prevHideOos);
+wp_set_object_terms($f['hidden'], [], 'product_cat');
+wp_set_object_terms($f['catalog_only'], [], 'product_cat');
+wp_set_object_terms($f['draft'], [], 'product_cat');
+$tmpMock = new HttpMock();
+Plugin::hooks()?->flush();
+$tmpMock->stop();
+delete_option(State::TAX_DIRTY);
+$store->clear();
 
 // ------------------------------------------------------------------
 T::section('QueueStore');
