@@ -300,7 +300,7 @@ export function buildChannels(
       ch.push({
         name: 'stemmed',
         weight: 0.7,
-        search: product(tenant, { q: src.stemmed, query_by: 'title_stemmed', num_typos: 1, prefix: true, ...perPage, ...filter, ...facet, ...relaxed }),
+        search: product(tenant, { q: src.stemmed, query_by: 'title_stemmed', num_typos: 1, prefix: false, ...perPage, ...filter, ...facet, ...relaxed }),
       });
     if (src.compounds !== src.folded)
       ch.push({
@@ -397,7 +397,7 @@ export function buildChannels(
       ch.push({
         name: 'synonym_stemmed',
         weight: 0.5,
-        search: product(tenant, { q: ea.stemmed, query_by: 'title_stemmed', num_typos: 1, prefix: true, ...perPage, ...filter, ...relaxed }),
+        search: product(tenant, { q: ea.stemmed, query_by: 'title_stemmed', num_typos: 1, prefix: false, ...perPage, ...filter, ...relaxed }),
       });
   }
   for (const b of (opts.boosts ?? []).slice(0, 3)) {

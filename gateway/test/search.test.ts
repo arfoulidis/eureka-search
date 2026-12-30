@@ -55,6 +55,7 @@ describe('channels', () => {
     const ch = buildChannels('t', analyze('αντηλιακά', 'query'));
     expect(ch.map((c) => c.name)).toEqual(['exact', 'stemmed', 'greeklish', 'word_infix']);
     expect(ch[1]!.search.q).toBe('αντηλιακ');
+    expect(ch[1]!.search.prefix).toBe(false);
   });
   it('compound channel (query) uses pieces, not joined forms', () => {
     const ch = buildChannels('t', analyze('SPF50+', 'query'));
