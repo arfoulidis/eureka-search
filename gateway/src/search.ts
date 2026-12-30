@@ -346,7 +346,7 @@ export function buildChannels(
     } else if (src.tokens.length === 1 && !isCode && isCompoundWordToken(src.tokens[0]!)) {
       ch.push({
         name: 'word_infix',
-        weight: 0.25,
+        weight: 0.6,
         search: product(tenant, {
           q: src.folded,
           query_by: 'title_folded',
@@ -677,7 +677,7 @@ export class Searcher {
         }
       }
     }
-    if (ranked.merged.length === 0 && used.tokens.length > 1 && used.negatedTokens.length === 0) {
+    if (ranked.merged.length < MIN_HITS && used.tokens.length > 1 && used.negatedTokens.length === 0) {
       const wordTokens = used.tokens.filter(isCompoundWordToken);
       if (wordTokens.length > 0 && wordTokens.length <= 3) {
         const t = performance.now();
@@ -699,7 +699,7 @@ export class Searcher {
         let bestCount = 0;
         results.forEach((r, idx) => {
           if (!r || r.error) return;
-          this.record(ex, `word_infix:multi:${wordTokens[idx]}`, 0.25, reqs[idx], r);
+          this.record(ex, `word_infix:multi:${wordTokens[idx]}`, 0.6, reqs[idx], r);
           const matchedHits = (r.hits ?? []).filter((h) => {
             if (this.isHidden(h.document, hiddenSet)) return false;
             const hay = fold(`${h.document.display_title ?? ''} ${h.document.display_brand ?? ''}`);
@@ -707,7 +707,7 @@ export class Searcher {
             return used.tokens.every((tok) => (tok.length >= 4 ? hay.includes(tok) : hayTokens.includes(tok)));
           });
           if (matchedHits.length > 0) {
-            matchedChannels.push({ weight: 0.25, hits: matchedHits });
+            matchedChannels.push({ weight: 0.6, hits: matchedHits });
             if (p.facets && matchedHits.length > bestCount) {
               bestCount = matchedHits.length;
               bestFacets = formatFacets(r.facet_counts);
@@ -716,8 +716,18 @@ export class Searcher {
         });
         stage('word_infix', t, { tokens: wordTokens, matched: matchedChannels.reduce((n, c) => n + c.hits.length, 0) });
         if (matchedChannels.length > 0) {
-          const merged = mergeChannels(matchedChannels, p.sort ? SORT_CMP[p.sort] : undefined);
-          ranked = { merged, maxFound: merged.length, taxo, facets: bestFacets ?? facets };
+          const infixMerged = mergeChannels(matchedChannels, p.sort ? SORT_CMP[p.sort] : undefined);
+          if (ranked.merged.length === 0) {
+            ranked = { merged: infixMerged, maxFound: infixMerged.length, taxo, facets: bestFacets ?? facets };
+          } else {
+            const seen = new Set(ranked.merged.map((r) => r.id));
+            const extra = infixMerged.filter((r) => !seen.has(r.id));
+            if (extra.length > 0) {
+              const combined = [...ranked.merged, ...extra];
+              if (p.sort && SORT_CMP[p.sort]) combined.sort(SORT_CMP[p.sort]);
+              ranked = { merged: combined, maxFound: Math.max(ranked.maxFound, combined.length), taxo, facets: facets ?? bestFacets };
+            }
+          }
           facets = ranked.facets;
         }
       }
